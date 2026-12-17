@@ -119,7 +119,7 @@ group('3. Navigation: persistent buttons and a shared indicator');
   const { w, d } = boot();
   onboard(w, d);
   const nav = d.getElementById('nav');
-  chk('the nav renders four destinations', nav.querySelectorAll('button').length === 4,
+  chk('the nav renders five destinations', nav.querySelectorAll('button').length === 5,
       Array.from(nav.querySelectorAll('button')).map(b => b.textContent.trim()).join(' / '));
   const first = nav.querySelector('button');
   w.go('progress');
@@ -149,15 +149,17 @@ group('3. Navigation: persistent buttons and a shared indicator');
   chk('the indicator moves when the section changes',
       atHome === 'translateY(0px)' && ind2.style.transform === 'translateY(' + (idxOf('profile') * 64) + 'px)',
       atHome + ' → ' + ind2.style.transform);
-  /* A screen with no slot in the bar — Body, Science, a lesson — must not leave
-     the mark pointing at the tab you came from. */
+  /* Body and Science live under Progress: the mark points at Progress there,
+     which is true, rather than at the tab you came from. */
   w.go('body');
-  chk('a screen outside the bar hides the indicator rather than lying', ind2.hidden === true,
-      'hidden=' + ind2.hidden);
+  chk('Body lights the Progress tab it lives under', ind2.hidden === false &&
+      ind2.style.transform === 'translateY(' + (idxOf('progress') * 64) + 'px)',
+      'hidden=' + ind2.hidden + ' ' + ind2.style.transform);
   w.switchLang('fr');
   chk('the nav is rebuilt when the language changes',
-      nav.querySelectorAll('button').length === 4 &&
-      nav.textContent.indexOf(w.t('nav.progress')) >= 0, nav.textContent.trim());
+      nav.querySelectorAll('button').length === 5 &&
+      nav.textContent.indexOf(w.t('nav.progressShort')) >= 0 &&
+      nav.querySelector('[data-nav=progress]').getAttribute('aria-label').indexOf(w.t('nav.progress')) >= 0, nav.textContent.trim());
 }
 
 /* ==================================================================== */
@@ -342,7 +344,7 @@ group('7. Interactive learning modules');
       /Protein and sleep/i.test(seen[2].heading) && /stops being a stimulus/i.test(seen[3].heading) &&
       /accumulates over months/i.test(seen[4].heading));
   chk('stage 4 states progression is earned, never automatic',
-      /smallest practical increase|Nothing is added/i.test(seen[3].text));
+      /planned sets/i.test(seen[3].text) && /time passing never earns an increase/i.test(seen[3].text));
   chk('stage 5 states growth is slow and variable',
       /slow|months/i.test(seen[4].text) && /var|range of individual/i.test(seen[4].text));
   chk('each stage declares what kind of statement it is',
@@ -365,8 +367,17 @@ group('7. Interactive learning modules');
   chk('the model is labelled as a model, not data', /Model/i.test(d.querySelector('.energy-model').textContent));
   w.setEnergy('intake', 2000);
   chk('a deficit is described too', /draws on stored energy/i.test(d.getElementById('emNote').textContent));
-  chk('the module states ANCESTOR holds no intake data',
-      /does not track food intake|no data about you/i.test(d.querySelector('#screenBody').textContent));
+  /* The app can now store optional daily totals, but this educational model
+     must not silently turn them into a personal energy-balance calculation. */
+  const modelBefore = d.getElementById('emBal').textContent;
+  w.getState().intelligence.nutrition.push({id:'test-nutrition',date:Date.now(),day:'2026-10-30',energy:4200});
+  w.getState().profile.bodyweight = 76;
+  w.setModStep(2);
+  chk('the module discloses that it does not use optional nutrition or bodyweight entries',
+      /does not use your optional nutrition or bodyweight entries/i.test(d.querySelector('#screenBody').textContent) &&
+      /not a calculation of your energy balance/i.test(d.querySelector('#screenBody').textContent));
+  chk('optional intake and bodyweight records do not silently alter the illustrative energy model',
+      d.getElementById('emBal').textContent === modelBefore);
 
   w.setModStep(4);
   const last = d.querySelector('#screenBody').textContent.replace(/\s+/g,' ');
@@ -565,6 +576,8 @@ group('11. Onboarding step guard, split workout planner, live exercise addition 
   chk('adding an exercise mid-workout appends it to the active session',
       w.ANC.active.exercises.length === liveCount0 + 1);
   w.discardSession();
+  chk('discarding the live workout asks for in-page review', !!d.querySelector('[data-action-review]'));
+  w.confirmActionReview();
 
   /* Dedicated 88-Exercise Atlas Library */
   w.openExerciseLibrary();
@@ -588,10 +601,13 @@ group('11. Onboarding step guard, split workout planner, live exercise addition 
   chk('exercise library cards render anatomical prime-mover thumbnails',
       d.querySelectorAll('.ex-card .ex-thumb svg').length === 88);
 
-  /* Exercise detail dual-panel biomechanical diagram + unweighted formatSet + readiness cap */
+  /* A specific movement guide and the labelled anatomy remain available. */
   w.openExerciseDetail('bb-bench');
-  chk('exercise detail renders dual-panel Front/Back anatomy + kinematic vector SVG',
-      !!d.querySelector('#sheetHost .ex-vis') && d.querySelectorAll('#sheetHost .ex-vis svg').length === 3);
+  chk('exercise detail renders bench-specific positions, tips and both anatomy views',
+      !!d.querySelector('#sheetHost .movement-guide[data-exercise="bb-bench"]') &&
+      d.querySelectorAll('#sheetHost .movement-figure > g').length === 2 &&
+      d.querySelectorAll('#sheetHost .move-copy p').length === 3 &&
+      d.querySelectorAll('#sheetHost .movement-anatomy .ex-vis-figs svg').length === 2);
   w.closeSheet();
   chk('branded initial boot veil is dismissed cleanly after boot', !d.getElementById('appBoot'));
   chk('unweighted bodyweight set never formats as +0 kg',
@@ -637,7 +653,7 @@ group('11. Onboarding step guard, split workout planner, live exercise addition 
   chk('unilateral L/R split stores weaker limb as conservative progression rep count',
       w.ANC.active.exercises[uniIdx].sets[0].r === '8' &&
       /L 8 \/ R 10/.test(w.formatSet({ w:20, r:8, rL:8, rR:10 }, w.eval("EX_BY_ID['lunge']"), w.getState().profile)));
-  w.discardSession();
+  w.discardSession(); w.confirmActionReview();
 
   /* PWA / TWA manifest shortcuts (#sleep & #train) */
   w.location.hash = '#sleep';

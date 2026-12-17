@@ -220,14 +220,14 @@ group('3. Progression engine — the ten rules');
 
   // R2/R4: build reps, do not increase
   mkState({ sessions:[{ id:'s1', date: NOW-3*DAY, exercises:[
-    { id:exId, sets:[{w:50,r:8,rir:2},{w:50,r:8,rir:2},{w:50,r:8,rir:2}] }]}] });
+    { id:exId, plan:{sets:3}, sets:[{w:50,r:8,rir:2},{w:50,r:8,rir:2},{w:50,r:8,rir:2}] }]}] });
   r = R(`recommend(STATE,'${exId}',${NOW})`);
   chk('R4 not at top of range -> hold, no increase', r.kind === 'hold' && r.load === 50, r.kind + ' ' + r.load);
   chk('R2 targets one more rep', r.targetReps === 9, 'target ' + r.targetReps);
 
-  // R3: earned increase
+  // R3: earned increase — the saved plan confirms all three sets were prescribed.
   mkState({ sessions:[{ id:'s1', date: NOW-3*DAY, exercises:[
-    { id:exId, sets:[{w:50,r:12,rir:1},{w:50,r:12,rir:1},{w:50,r:12,rir:1}] }]}] });
+    { id:exId, plan:{sets:3}, sets:[{w:50,r:12,rir:1},{w:50,r:12,rir:1},{w:50,r:12,rir:1}] }]}] });
   r = R(`recommend(STATE,'${exId}',${NOW})`);
   chk('R3 all sets at top + effort met -> increase', r.kind === 'increase', r.kind);
   chk('R3 increase is small (2-5%)', r.load >= 50*1.02 && r.load <= 50*1.05, '50 -> ' + r.load);
@@ -236,13 +236,13 @@ group('3. Progression engine — the ten rules');
 
   // R3 must NOT fire when effort was too easy
   mkState({ sessions:[{ id:'s1', date: NOW-3*DAY, exercises:[
-    { id:exId, sets:[{w:50,r:12,rir:5},{w:50,r:12,rir:5},{w:50,r:12,rir:5}] }]}] });
+    { id:exId, plan:{sets:3}, sets:[{w:50,r:12,rir:5},{w:50,r:12,rir:5},{w:50,r:12,rir:5}] }]}] });
   r = R(`recommend(STATE,'${exId}',${NOW})`);
   chk('R3 blocked when RIR above target', r.kind !== 'increase', r.kind);
 
   // R4: mixed sets, one hit the top
   mkState({ sessions:[{ id:'s1', date: NOW-3*DAY, exercises:[
-    { id:exId, sets:[{w:50,r:12,rir:2},{w:50,r:9,rir:2},{w:50,r:8,rir:2}] }]}] });
+    { id:exId, plan:{sets:3}, sets:[{w:50,r:12,rir:2},{w:50,r:9,rir:2},{w:50,r:8,rir:2}] }]}] });
   r = R(`recommend(STATE,'${exId}',${NOW})`);
   chk('R4 not every set reached the top -> hold', r.kind === 'hold' && r.load === 50, r.kind);
 
@@ -254,13 +254,13 @@ group('3. Progression engine — the ten rules');
 
   // R6 + the headline claim: TIME NEVER TRIGGERS AN INCREASE
   const perf = { date: NOW-30*DAY, exercises:[
-    { id:exId, sets:[{w:50,r:8,rir:2},{w:50,r:8,rir:2},{w:50,r:8,rir:2}] }]};
+    { id:exId, plan:{sets:3}, sets:[{w:50,r:8,rir:2},{w:50,r:8,rir:2},{w:50,r:8,rir:2}] }]};
   mkState({ sessions:[Object.assign({id:'s1'}, perf)] });
   const rLong = R(`recommend(STATE,'${exId}',${NOW})`);
   chk('R6 30-day gap with unfinished range -> no increase', rLong.kind !== 'increase', rLong.kind);
 
   mkState({ sessions:[{ id:'s1', date: NOW-30*DAY, exercises:[
-    { id:exId, sets:[{w:50,r:12,rir:1},{w:50,r:12,rir:1},{w:50,r:12,rir:1}] }]}] });
+    { id:exId, plan:{sets:3}, sets:[{w:50,r:12,rir:1},{w:50,r:12,rir:1},{w:50,r:12,rir:1}] }]}] });
   const rLongTop = R(`recommend(STATE,'${exId}',${NOW})`);
   chk('R6 very long gap -> re-entry, never a free increase', rLongTop.kind === 'reentry' && rLongTop.load < 52, rLongTop.kind + ' ' + rLongTop.load);
 
@@ -282,6 +282,14 @@ group('3. Progression engine — the ten rules');
   ]});
   r = R(`recommend(STATE,'${exId}',${NOW})`);
   chk('R8 two consecutive declines -> deload', r.kind === 'deload' && r.load < 55, r.kind + ' -> ' + r.load);
+  mkState({ sessions:[
+    { id:'a1', date:NOW-15*DAY, exercises:[{id:'assisted-pullup',sets:[{a:20,r:10,rir:1}]}]},
+    { id:'a2', date:NOW-9*DAY, exercises:[{id:'assisted-pullup',sets:[{a:20,r:9,rir:1}]}]},
+    { id:'a3', date:NOW-3*DAY, exercises:[{id:'assisted-pullup',sets:[{a:20,r:8,rir:1}]}]}
+  ]});
+  r = R(`recommend(STATE,'assisted-pullup',${NOW})`);
+  chk('R8 assisted work uses more assistance, without telling the user to reduce it by a percentage',
+    r.kind==='deload' && r.assist>20 && !/reduce about 10%/i.test(r.reasons[0].text),JSON.stringify(r));
 
   // R7: stagnation flagged, not punished
   mkState({ sessions:[
@@ -292,6 +300,22 @@ group('3. Progression engine — the ten rules');
   r = R(`recommend(STATE,'${exId}',${NOW})`);
   chk('R7 three flat sessions -> plateau, load held', r.kind === 'plateau' && r.load === 50, r.kind + ' ' + r.load);
 
+  // The same plateau rule must hold the primary axis of timed and distance work.
+  for(const [id,sets,field,value] of [
+    ['plank',[{t:30,rir:2}],'targetTime',30],
+    ['farmer-carry',[{w:10,d:50,rir:2}],'targetDistance',50]
+  ]){
+    const session = days => ({id:id+days,date:NOW-days*DAY,exercises:[{id,sets}]});
+    mkState({sessions:[session(15),session(9),session(3)]});
+    const flat=R(`recommend(STATE,'${id}',${NOW})`);
+    chk(`R7 ${id}: three flat sessions hold the primary target`,
+      flat.kind==='plateau' && flat[field]===value,JSON.stringify({kind:flat.kind,target:flat[field]}));
+    mkState({sessions:[session(3)]});
+    const normal=R(`recommend(STATE,'${id}',${NOW})`);
+    chk(`R4 ${id}: a non-plateau can still aim for a higher target`,
+      normal.kind==='hold' && normal[field]>value,JSON.stringify({kind:normal.kind,target:normal[field]}));
+  }
+
   // The brief's worked example (50 -> 50 -> 50 -> 50x12 -> 52.5) is a barbell
   // lift, so it is verified on bb-bench (6-10 reps, 2.5 kg plates).
   const bb = 'bb-bench';
@@ -299,13 +323,13 @@ group('3. Progression engine — the ten rules');
     { id:'s1', date: NOW-21*DAY, exercises:[{ id:bb, sets:[{w:50,r:6,rir:2}] }]},
     { id:'s2', date: NOW-17*DAY, exercises:[{ id:bb, sets:[{w:50,r:7,rir:2}] }]},
     { id:'s3', date: NOW-13*DAY, exercises:[{ id:bb, sets:[{w:50,r:9,rir:2}] }]},
-    { id:'s4', date: NOW-9*DAY,  exercises:[{ id:bb, sets:[{w:50,r:10,rir:2},{w:50,r:10,rir:2},{w:50,r:10,rir:2}] }]}
+    { id:'s4', date: NOW-9*DAY,  exercises:[{ id:bb, plan:{sets:3}, sets:[{w:50,r:10,rir:2},{w:50,r:10,rir:2},{w:50,r:10,rir:2}] }]}
   ]});
   r = R(`recommend(STATE,'${bb}',${NOW})`);
   chk('brief example: 50 kg reaching the top of 6-10 -> 52.5 kg', r.load === 52.5, 'got ' + r.load);
   mkState({ sessions:[
-    { id:'s4', date: NOW-9*DAY, exercises:[{ id:bb, sets:[{w:50,r:10,rir:2},{w:50,r:10,rir:2},{w:50,r:10,rir:2}] }]},
-    { id:'s5', date: NOW-4*DAY, exercises:[{ id:bb, sets:[{w:52.5,r:10,rir:2},{w:52.5,r:10,rir:2},{w:52.5,r:10,rir:2}] }]}
+    { id:'s4', date: NOW-9*DAY, exercises:[{ id:bb, plan:{sets:3}, sets:[{w:50,r:10,rir:2},{w:50,r:10,rir:2},{w:50,r:10,rir:2}] }]},
+    { id:'s5', date: NOW-4*DAY, exercises:[{ id:bb, plan:{sets:3}, sets:[{w:52.5,r:10,rir:2},{w:52.5,r:10,rir:2},{w:52.5,r:10,rir:2}] }]}
   ]});
   r = R(`recommend(STATE,'${bb}',${NOW})`);
   chk('no jump to 57.5/60 after the next block', r.load > 52.5 && r.load <= 55 && r.load % 2.5 === 0, 'got ' + r.load);
@@ -317,19 +341,19 @@ group('3. Progression engine — the ten rules');
 
   // lower body gets a slightly larger step
   mkState({ sessions:[{ id:'s1', date: NOW-3*DAY, exercises:[
-    { id:'leg-press', sets:[{w:200,r:15,rir:2},{w:200,r:15,rir:2},{w:200,r:15,rir:2}] }]}] });
+    { id:'leg-press', plan:{sets:3}, sets:[{w:200,r:15,rir:2},{w:200,r:15,rir:2},{w:200,r:15,rir:2}] }]}] });
   r = R(`recommend(STATE,'leg-press',${NOW})`);
   chk('lower body step is larger than upper', r.kind === 'increase' && r.load >= 210, '200 -> ' + r.load);
 
   // lb rounding
   mkState({ profile:{ unit:'lb' }, sessions:[{ id:'s1', date: NOW-3*DAY, exercises:[
-    { id:exId, sets:[{w:135,r:12,rir:1},{w:135,r:12,rir:1},{w:135,r:12,rir:1}] }]}] });
+    { id:exId, plan:{sets:3}, sets:[{w:135,r:12,rir:1},{w:135,r:12,rir:1},{w:135,r:12,rir:1}] }]}] });
   r = R(`recommend(STATE,'${exId}',${NOW})`);
   chk('lb loads round to 5 lb', r.load % 5 === 0 && r.load > 135, '135 -> ' + r.load);
 
   // bodyweight with no added load progresses by adding load
   mkState({ sessions:[{ id:'s1', date: NOW-3*DAY, exercises:[
-    { id:'pushup', sets:[{w:0,r:20,rir:0},{w:0,r:20,rir:0}] }]}] });
+    { id:'pushup', plan:{sets:2}, sets:[{w:0,r:20,rir:0},{w:0,r:20,rir:0}] }]}] });
   r = R(`recommend(STATE,'pushup',${NOW})`);
   chk('bodyweight at top of range -> add load, not multiply zero', r.kind === 'increase' && r.load > 0, 'got ' + r.load);
 
@@ -616,6 +640,19 @@ group('7. Refusal engine — it is willing to say no');
   const pain = mkState({ feelings:[{ id:'f', date: NOW-1*HOUR, soreness:0, joint:3, fatigue:0, illness:0 }] });
   chk('severe joint pain -> stop', R(`decide(STATE, ['bb-bench'], ${NOW})`).state === 'stop');
 
+  // Fatigue explanations use the selected language and the actual recorded level.
+  for(const level of [2,3]){
+    mkState({ feelings:[{ id:'f', date:NOW-1*HOUR, soreness:0, joint:0, fatigue:level, illness:0 }] });
+    for(const lang of ['en','fr','es','de','it','nl','ar']){
+      R(`setLang('${lang}')`);
+      const reason=R(`decide(STATE, ['bb-bench'], ${NOW})`).reasons.find(x=>x.k==='fat');
+      const expected=R(`t('feel.fatigue') + ' — ' + t('feel.${level===2?'moderate':'high'}')`);
+      chk(`${lang}: fatigue level ${level} is explained using translated recorded choices`,
+        !!reason && reason.text===expected && reason.tone===(level===2?'warn':'down'));
+    }
+  }
+  R("setLang('en')");
+
   // A shift is NOT an automatic ban
   const shiftState = mkState({ shifts:[{ id:'s', start:'2026-10-22T09:00', end:'2026-10-22T17:00' }] });
   const d5 = R(`decide(STATE, ['bb-bench'], ${at(22,20,0)})`);   // 3 h after the shift ended
@@ -716,9 +753,9 @@ group('9. Safety & honesty guards');
 
   // load increases are capped
   mkState({ sessions:[{ id:'s1', date: NOW-3*DAY, exercises:[
-    { id:'db-bench', sets:[{w:100,r:12,rir:1},{w:100,r:12,rir:1},{w:100,r:12,rir:1}] }]}] });
+    { id:'db-bench', plan:{sets:3}, sets:[{w:100,r:12,rir:1},{w:100,r:12,rir:1},{w:100,r:12,rir:1}] }]}] });
   const big = R(`recommend(STATE,'db-bench',${NOW})`);
-  chk('increase capped at ~5% even on large numbers', big.load <= 105, '100 -> ' + big.load);
+  chk('increase capped at ~5% even on large numbers', big.kind === 'increase' && big.load <= 105, '100 -> ' + big.load);
 
   // bodyweight-only user still gets a complete program
   const bw = R('buildPlan')(baseProfile({ equipment:'minimal', daysPerWeek:3 }));

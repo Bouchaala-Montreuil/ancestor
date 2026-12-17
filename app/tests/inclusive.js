@@ -209,7 +209,8 @@ group('5. Units and locale');
   st.profile.unit = 'kg';
   const touched = R('convertStateUnits')(st, 'lb');
   chk('changing units converts stored loads', touched === 1, touched + ' sets converted');
-  chk('100 kg became 220 lb', near(st.sessions[0].exercises[0].sets[0].w, 220, 0.01),
+  chk('100 kg becomes 220.462… lb without rounding the stored history to gym increments',
+      near(st.sessions[0].exercises[0].sets[0].w, 220.4622621849, 1e-9),
       String(st.sessions[0].exercises[0].sets[0].w));
 
   chk('Arabic is right-to-left', R('isRTL')('ar') === true);

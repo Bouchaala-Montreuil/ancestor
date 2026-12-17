@@ -10,6 +10,9 @@
    ========================================================================== */
 
 const TAR = {
+'journey.primaryNav':'التنقل الرئيسي',
+'nav.progressShort':'التقدّم','nav.libraryShort':'التمارين',
+"nav.train":"تمرين","nav.me":"أنا","journey.filters":"عوامل التصفية","journey.moreExercises":"عرض {n} تمارين إضافية","journey.moreOptions":"خيارات إضافية","journey.exerciseDetails":"الإرشادات والتفاصيل",
 'state.stop':'لا تتدرّب اليوم',
 'app.bootNote':'سجلّك لا يغادر هذا الجهاز أبدًا','app.name':'ANCESTOR','app.tag':'محرّك التعافي',
 'app.update.title':'إصدار جديد جاهز',
@@ -20,7 +23,7 @@ const TAR = {
 'app.crash.note':'محفوظ على هذا الجهاز كي يمكن الإبلاغ عنه. ولا يُرسَل إلى أي جهة.',
 'app.crash.clear':'مسح',
 
-'nav.home':'الرئيسية','nav.today':'اليوم','nav.session':'الحصة','nav.body':'الجسم','nav.progress':'التقدّم','nav.profile':'الملف',
+'nav.home':'الرئيسية','nav.today':'اليوم','nav.session':'الحصة','nav.body':'الجسم','nav.progress':'التقدّم','nav.profile':'الملف','nav.library':'المكتبة',
 
 'btn.next':'متابعة','btn.back':'رجوع','btn.save':'حفظ','btn.cancel':'إلغاء','btn.close':'إغلاق',
 'btn.done':'تم','btn.start':'بدء الحصة','btn.confirm':'تأكيد','btn.delete':'حذف','btn.edit':'تعديل',
@@ -167,7 +170,7 @@ const TAR = {
 'need.noBalance':'توازن محدود','need.noBalance.d':'تجنّب التمارين التي تتطلب توازناً كبيراً',
 
 'a11y.title':'إمكانية الوصول','a11y.textSize':'حجم النص','a11y.textSizeHint':'يُطبَّق على الواجهة بالكامل',
-'a11y.contrast':'تباين عالٍ','a11y.contrastHint':'حدود وخطوط أقوى لقراءة أسهل',
+'a11y.theme':'سمة الورق','a11y.themeHint':'أسطح عاجية فاتحة بدلاً من السمة الداكنة الافتراضية','a11y.contrast':'تباين عالٍ','a11y.contrastHint':'حدود وخطوط أقوى لقراءة أسهل',
 'a11y.motion':'تقليل الحركة','a11y.motionHint':'يُوقف الانتقالات غير الضرورية',
 'a11y.simple':'واجهة مبسّطة','a11y.simpleHint':'عناوين أقصر وإخفاء التفاصيل الثانوية',
 'a11y.needs':'احتياجات التمرين','a11y.needsTitle':'ما التمارين المناسبة لك؟',
@@ -190,7 +193,7 @@ const TAR = {
 
 'feel.title':'كيف تشعر؟','feel.soreness':'ألم عضلي','feel.joint':'إزعاج في المفاصل','feel.fatigue':'إرهاق عام','feel.illness':'ألم أو مرض',
 'feel.none':'لا شيء','feel.mild':'خفيف','feel.moderate':'متوسط','feel.high':'شديد','feel.severe':'حاد','feel.where':'أين؟',
-'feel.saved':'تم التسجيل','feel.stop':'أبلغت عن ألم أو مرض. فكّر في التوقف واستشارة مختص إذا استمرت الأعراض أو ساءت.',
+'feel.saved':'تم التسجيل','feel.stop':'إذا شعرت بألم أو مرض، فأوقف التدريب واستشر مختصاً مؤهلاً.',
 
 'unc.fewSessions':'عدد الحصص المسجّلة قليل، لذا تستند نوافذ التعافي إلى قيم متحفّظة بدلاً من بياناتك.',
 'unc.noSleep':'لم يُسجَّل نوم مؤخراً، لذلك لم يُؤخذ النوم في الاعتبار.',

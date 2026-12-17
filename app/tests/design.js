@@ -21,8 +21,16 @@ const group = t => console.log('\n\x1b[1m' + t + '\x1b[0m');
 const css = fs.readFileSync(path.join(ROOT, 'css/app.css'), 'utf8');
 
 /* ------------------------------------------------------------------ tokens */
+/* Two themes, one vocabulary. Dark is the default (the first :root block);
+   paper is the explicit :root[data-theme="paper"] block. token() reads the
+   theme the current group is checking, so every check says which palette
+   it is judging. */
+let CUR_THEME = 'dark';
+const DARK_BLOCK  = (/:root\{([^}]*)\}/.exec(css) || [])[1] || '';
+const PAPER_BLOCK = (/:root\[data-theme="paper"\]\{([^}]*)\}/.exec(css) || [])[1] || '';
 function token(name){
-  const m = new RegExp('--' + name + '\\s*:\\s*([^;]+);').exec(css);
+  const src = CUR_THEME === 'paper' ? PAPER_BLOCK : DARK_BLOCK;
+  const m = new RegExp('--' + name + '\\s*:\\s*([^;]+);').exec(src);
   return m ? m[1].trim() : null;
 }
 function hex(v){
@@ -51,7 +59,8 @@ function contrast(a,b){
 }
 
 /* ================================================================ */
-group('1. Mandatory palette is present and exact');
+group('1. Mandatory palette is present and exact (paper theme)');
+CUR_THEME = 'paper';
 {
   const required = {
     'charcoal':'#20211f', 'ivory':'#f1ebdd', 'burnt':'#d66a3a',
@@ -65,6 +74,7 @@ group('1. Mandatory palette is present and exact');
 
 /* ================================================================ */
 group('2. Ivory dominates (light mode)');
+CUR_THEME = 'paper';
 {
   const paper = hex(token('paper'));
   chk('page background is ivory', paper === '#f1ebdd', paper);
@@ -75,6 +85,35 @@ group('2. Ivory dominates (light mode)');
   chk('body text is charcoal', ink === '#20211f', ink);
   chk('text/background contrast is very high', contrast(ink, paper) > 7,
       contrast(ink, paper).toFixed(1) + ':1');
+}
+
+/* ================================================================ */
+group('2b. Dark is the default: cinematic canvas, warm white type, orange signal');
+CUR_THEME = 'dark';
+{
+  const bg = hex(token('paper'));
+  chk('dark page background is near-black #090909', bg === '#090909', bg);
+  chk('dark body text is the warm white #F7F5F0', hex(token('ink')) === '#f7f5f0', hex(token('ink')));
+  chk('dark primary text clears 15:1', contrast(hex(token('ink')), bg) > 15,
+      contrast(hex(token('ink')), bg).toFixed(1) + ':1');
+  chk('dark secondary text clears AA on the canvas and the block',
+      contrast(hex(token('ink-2')), bg) >= 4.5 && contrast(hex(token('ink-2')), hex(token('block'))) >= 4.5,
+      contrast(hex(token('ink-2')), bg).toFixed(2) + ' / ' + contrast(hex(token('ink-2')), hex(token('block'))).toFixed(2));
+  chk('dark tertiary (meta) text clears AA',
+      contrast(hex(token('ink-3')), bg) >= 4.5 && contrast(hex(token('tech-ink')), bg) >= 4.5,
+      contrast(hex(token('ink-3')), bg).toFixed(2));
+  chk('dark signal orange is text-safe on the canvas', contrast(hex(token('burnt-text')), bg) >= 4.5,
+      contrast(hex(token('burnt-text')), bg).toFixed(2) + ':1');
+  chk('primary action is orange, with dark ink on it (AA)',
+      hex(token('action')) === '#ff7417' && contrast(hex(token('on-action')), hex(token('action'))) >= 4.5,
+      contrast(hex(token('on-action')), hex(token('action'))).toFixed(2) + ':1');
+  chk('the verdict CTA is orange with dark ink (AA)',
+      contrast(hex(token('cta-ink')), hex(token('cta-bg'))) >= 4.5,
+      contrast(hex(token('cta-ink')), hex(token('cta-bg'))).toFixed(2) + ':1');
+  chk('the one solid block is elevated above the canvas, not a hole in it',
+      hex(token('block')) !== bg && lum(hex(token('block'))) > lum(bg), hex(token('block')));
+  chk('the dark theme declares its own grain blend (screen, not multiply)',
+      token('grain-blend') === 'screen', token('grain-blend'));
 }
 
 /* ================================================================ */
@@ -510,8 +549,8 @@ group('8d. Onboarding is designed, not inherited');
       /\.onb-frame \.tile\{[^}]*min-height:6\dpx/s.test(css));
   chk('the question is the largest thing on the screen',
       /\.onb-frame h1[^{]*\{[^}]*font-size:clamp\(38px/s.test(css));
-  chk('the completed part of the bar is inked, the present one burnt',
-      /\.onb-bar i\.on\{background:var\(--ink\)\}/.test(css) &&
+  chk('the completed part of the bar is the action colour, the present one burnt',
+      /\.onb-bar i\.on\{background:var\(--action\)\}/.test(css) &&
       /\.onb-bar i\.on:last-of-type\{background:var\(--burnt\)\}/.test(css));
   chk('range inputs are styled at last',
       /input\[type=range\]::-webkit-slider-thumb/.test(css));
@@ -664,7 +703,7 @@ group('8i. The navigation marks are drawn, not borrowed');
   const nav = /const NAV = \[([\s\S]*?)\n\];/.exec(app);
   const body = nav ? nav[1] : '';
 
-  chk('four marks, one per destination', (body.match(/id:'/g) || []).length === 4);
+  chk('five marks, one per destination', (body.match(/id:'/g) || []).length === 5);
   chk('the two that left the bar kept their marks', (function(){
     const mk = /const NAV_MARK = \{([\s\S]*?)\n\};/.exec(app);
     return !!mk && /body:/.test(mk[1]) && /science:/.test(mk[1]);
@@ -692,34 +731,39 @@ group('8i. The navigation marks are drawn, not borrowed');
 }
 
 /* ================================================================ */
-group('8j. The exercise drawings obey one rule');
+group('8j. Exercise teaching is specific, legible and accessible');
 {
   const comp = fs.readFileSync(path.join(ROOT, 'js/ui/components.js'), 'utf8');
-  const i0 = comp.indexOf('Movement patterns, drawn once');
-  const i1 = comp.indexOf('function exerciseVisualSvg');
-  const kin = comp.slice(i0, i1);
-
-  chk('all eleven movement patterns are drawn', (kin.match(/^\s*KIN\.\w+ =/gm) || []).length >= 11,
-      (kin.match(/^\s*KIN\.\w+ =/gm) || []).length + ' patterns');
-
-  /* 47 hardcoded hexes were baked into these strings; no theme could reach them. */
-  chk('the drawings carry no colour of their own', !/#[0-9a-fA-F]{3,6}/.test(kin));
-  chk('colour comes from classes the stylesheet defines',
-      /\.k-i\{fill:var\(--ink\)/.test(css) && /\.k-b\{fill:var\(--burnt\)/.test(css) &&
-      /\.k-r\{stroke:var\(--line\)/.test(css));
-
-  chk('one body weight, not four', /seg[\s\S]{0,80}stroke-width="3\.2"/.test(kin) &&
-      !/stroke-width="1\.8"/.test(kin) && !/stroke-width="2\.6"/.test(kin));
-  chk('a head is mass, not a circle', !/<circle[^>]*head/.test(kin) &&
-      /const head = \(x, y\) =>/.test(kin) && /width="11" height="11"/.test(kin));
-  chk('a joint is a 3.2 square, so it cannot be read as a head',
-      /s = s \|\| 3\.2/.test(kin));
-  chk('the arrowhead is drawn, not a <marker> with a baked fill',
-      !/<marker/.test(kin) && !/marker-end/.test(kin));
-  chk('square caps everywhere, so nothing reads as a pen stroke',
-      /stroke-linecap:square/.test(css));
-
-  /* Still true from the token pass, now for the drawings too. */
+  const movement = fs.readFileSync(path.join(ROOT, 'js/ui/movement.js'), 'utf8');
+  const lang = fs.readFileSync(path.join(ROOT, 'js/i18n/movement.js'), 'utf8');
+  const worker = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
+  chk('the misleading pattern-only KIN diagrams and bench fallback are gone',
+      !/const KIN|patternKinematicSvg/.test(comp) && !/KIN\[/.test(movement));
+  chk('every known exercise selects an explicit scene, equipment and guide',
+      /const MOVEMENT_GUIDES = \{/.test(movement) && /const MOVEMENT_SCENES = \{/.test(movement) &&
+      /MOVEMENT_GUIDES\[ex\.id\]/.test(movement));
+  chk('an unknown exercise gets text, not a made-up exercise diagram',
+      /if\(!guide\) return/.test(movement) && !/MOVEMENT_GUIDES\[[^\]]+\]\s*\|\|\s*MOVEMENT_GUIDES/.test(movement));
+  chk('the diagrams show two distinct positions or a single static hold',
+      /data-moving/.test(movement) && /mode==='hold'/.test(movement) && /movementPose/.test(movement));
+  chk('instructional silhouettes and equipment use theme tokens, not baked colours',
+      !/#[0-9a-fA-F]{3,6}/.test(movement) && /\.mov-torso,\.movement-figure \.mov-head\{fill:var\(--ink\)/.test(css) &&
+      /\.mov-load,\.movement-figure \.mov-band\{fill:none;stroke:var\(--burnt-text\)/.test(css));
+  chk('figures are faceless, and their complete instructions are readable text',
+      /class="mov-head"/.test(movement) && /aria-hidden="true"/.test(movement) &&
+      /movement\.guide\./.test(movement) && /movement\.controlLabel/.test(movement));
+  chk('guides include dedicated translations for all seven languages',
+      /MOVEMENT_LANGS/.test(lang) && ['en','fr','es','de','it','nl','ar'].every(l =>
+        new RegExp('\\b'+l+':\\{').test(lang)));
+  chk('motion is opt-in, pausable, and reduced-motion retains static positions',
+      /movement\.play/.test(movement) && /cancelAnimationFrame/.test(movement) && /movementReduced\(\)/.test(movement) &&
+      /:root\[data-motion="on"\] \.movement-play\{display:none\}/.test(css));
+  chk('stage order follows document direction', /document\.documentElement\.dir==='rtl'/.test(movement) &&
+      /rtl\?160:0/.test(movement));
+  chk('movement and translation modules are in the offline cache',
+      /js\/ui\/movement\.js/.test(worker) && /js\/i18n\/movement\.js/.test(worker));
+  chk('anatomy remains a labelled disclosure with a two-colour legend',
+      /movement-anatomy/.test(comp) && /lab\.primary/.test(comp) && /vol\.indirect/.test(comp));
   chk('no literal stroke colour survives anywhere in components.js',
       !/stroke="#[0-9a-fA-F]{3,6}"/.test(comp));
 }
@@ -915,9 +959,10 @@ group('8l. Every state has a producer and a way out');
   chk('every toast kind has a rule — six errors used to look like six messages',
       unstyled.length === 0, kinds.join(', ') + (unstyled.length ? ' | no rule: ' + unstyled.join(', ') : ''));
 
-  chk('success is confirmed by a guard that reads the write, not by eight toasts',
+  chk('success, including history edits, is confirmed by a guard that reads the write',
       /function savedToast/.test(app) && /STORAGE_FAILED/.test(app) &&
-      (ui.match(/savedToast\(/g) || []).length === 8 &&
+      (ui.match(/savedToast\(/g) || []).length === 11 && /savedToast\('hist\.edited'\)/.test(ui) &&
+      (ui.match(/savedToast\('intel\.saved'\)/g) || []).length === 2 &&
       !/toast\(t\('[a-z]+\.saved'\)/.test(ui));
 
   /* A strip is a report; a retry is a recovery. Both, or the user is told about a
@@ -1002,42 +1047,48 @@ group('8o. Disclosures are one component, not four improvisations');
 
 group('8m. Text on a wash is measured, not assumed');
 {
-  /* Contrast against paper is not the whole story: half the state vocabulary is a
-     word on a tint. Compositing the wash first is the only way to know. */
-  const tint = name => {
-    const v = token(name) || '';
-    const m = /rgba?\(([^)]+)\)/.exec(v);
-    if(!m) return null;
-    const p = m[1].split(',').map(x => parseFloat(x));
-    return { hex:'#' + p.slice(0,3).map(n => Math.round(n).toString(16).padStart(2,'0')).join(''),
-             a: p.length > 3 ? p[3] : 1 };
-  };
-  const over = (t, base) => {
-    const f = rgb(t.hex), b = rgb(base);
-    return '#' + f.map((c,i) => Math.round(c*t.a + b[i]*(1-t.a))
-      .toString(16).padStart(2,'0')).join('');
-  };
-  const paper = hex(token('paper'));
-  const wash = n => over(tint(n), paper);
+  for (const TH of ['paper','dark']) {
+    CUR_THEME = TH;
+    /* Contrast against paper is not the whole story: half the state vocabulary is a
+       word on a tint. Compositing the wash first is the only way to know. */
+    const tint = name => {
+      const v = token(name) || '';
+      const m = /rgba?\(([^)]+)\)/.exec(v);
+      if(!m) return null;
+      const p = m[1].split(',').map(x => parseFloat(x));
+      return { hex:'#' + p.slice(0,3).map(n => Math.round(n).toString(16).padStart(2,'0')).join(''),
+               a: p.length > 3 ? p[3] : 1 };
+    };
+    const over = (t, base) => {
+      const f = rgb(t.hex), b = rgb(base);
+      return '#' + f.map((c,i) => Math.round(c*t.a + b[i]*(1-t.a))
+        .toString(16).padStart(2,'0')).join('');
+    };
+    const paper = hex(token('paper'));
+    const wash = n => over(tint(n), paper);
 
-  const pairs = [
-    ['a warn flag',        hex(token('ink')),   wash('warn-tint')],
-    ['a new flag',         hex(token('ink')),   wash('burnt-tint')],
-    ['an ok flag',         hex(token('ink')),   wash('ok-tint')],
-    ['an alert flag',      hex(token('ink')),   wash('alert-tint')],
-    ['a banner sentence',  hex(token('ink-2')), wash('alert-tint')],
-    ['the strip sentence', hex(token('ink-2')), wash('alert-tint')],
-    ['the strip title',    hex(token('alert')), wash('alert-tint')],
-    ['the strip mark',     hex(token('ivory')), hex(token('alert'))],
-    ['a saved toast',      hex(token('ivory')), hex(token('ok'))],
-    ['a failed toast',     hex(token('ivory')), hex(token('alert'))]
-  ];
-  const bad = pairs.filter(([,f,b]) => contrast(f,b) < 4.5);
-  chk('every state label clears AA on the wash it actually sits on',
-      bad.length === 0,
-      bad.map(([n,f,b]) => n + ' ' + contrast(f,b).toFixed(2)).join(', ') ||
-      pairs.map(([,f,b]) => contrast(f,b).toFixed(1)).join(' '));
+    const pairs = [
+      ['a warn flag',        hex(token('ink')),   wash('warn-tint')],
+      ['a new flag',         hex(token('ink')),   wash('burnt-tint')],
+      ['an ok flag',         hex(token('ink')),   wash('ok-tint')],
+      ['an alert flag',      hex(token('ink')),   wash('alert-tint')],
+      ['a banner sentence',  hex(token('ink-2')), wash('alert-tint')],
+      ['the strip sentence', hex(token('ink-2')), wash('alert-tint')],
+      ['the strip title',    hex(token('alert')), wash('alert-tint')],
+      ['the strip mark',     hex(token('on-alert')), hex(token('alert'))],
+      ['a saved toast',      hex(token('on-ok')), hex(token('ok'))],
+      ['a failed toast',     hex(token('on-alert')), hex(token('alert'))],
+      ['a warning toast',    hex(token('on-warn')), hex(token('warn'))]
+    ];
+    const bad = pairs.filter(([,f,b]) => contrast(f,b) < 4.5);
+    chk('every state label clears AA on the wash it actually sits on ('+CUR_THEME+')',
+        bad.length === 0,
+        bad.map(([n,f,b]) => n + ' ' + contrast(f,b).toFixed(2)).join(', ') ||
+        pairs.map(([,f,b]) => contrast(f,b).toFixed(1)).join(' '));
 
+
+  }
+  CUR_THEME = 'dark';
   /* The wash is decoration; the word is ink. So no state flag may colour its own
      text, which is how two of them came to sit at 4.00:1 and 3.98:1. */
   const flagRules = (css.match(/\.flag\.(?:ok|warn|alert|new)[^{]*\{[^}]*\}/g) || []);
@@ -1327,7 +1378,7 @@ group('8r. The masthead asks nothing; the first screen asks one thing');
       top.length > 0 && !/data-act=/.test(top) && !/<button|<a\s|<select/.test(top),
       top.replace(/\s+/g, ' ').slice(0, 70));
   chk('the only buttons the header owns are the two recovery offers, both hidden',
-      acts.length === 2 && acts.indexOf('data-act="doExport"') >= 0 &&
+      acts.length === 2 && acts.indexOf('data-act="storeRecovery"') >= 0 &&
       acts.indexOf('data-act="reloadApp"') >= 0 &&
       /id="storeFlag"[^>]*hidden/.test(hdr) && /id="updateFlag"[^>]*hidden/.test(hdr),
       acts.join(' ') || 'none');
@@ -1447,6 +1498,215 @@ group('8x. The licence says what it is, and what it cannot cover');
 }
 
 /* ================================================================ */
+/* ================================================================ */
+group('2d. The verdict fits its card at every width (1024 collision, 768 bleed)');
+{
+  chk('the verdict card is its own size container',
+      /\.decision\{container-type:inline-size\}/.test(css));
+  chk('the verdict word is sized to the card, capped at its old maximum',
+      /\.dec-state\{font-size:clamp\(40px,15cqi,74px\)\}/.test(css));
+  const tablet = (/@media \(min-width:720px\) and \(max-width:1023px\)\{\s*\.decision\{([^}]*)\}/.exec(css) || [])[1] || '';
+  chk('between 720 and 1023 px the verdict is a card inside the margin, not full bleed',
+      /margin-inline:0/.test(tablet) && !/calc\(-1 \* var\(--s6\)\)/.test(tablet), tablet.trim());
+  chk('full bleed is still the single-column phone layout below 720 px',
+      /@media \(max-width:1023px\)\{\s*\.decision\{\s*margin-inline:calc\(-1 \* var\(--s5\)\)/.test(css));
+}
+
+/* ================================================================ */
+group('2e. Cinematic mastheads: photographic bands, legible in both themes');
+{
+  const bands = ['today','body','train','progress','library','profile'];
+  chk('every primary screen and Body has a photographic masthead',
+      ['today','train','progress','library'].every(name => new RegExp('\\.masthead-' + name + '\\{background-image:url\\(').test(css)) &&
+      /\.masthead-body,\.masthead-profile\{background-image:url\(/.test(css));
+  chk('the images exist in the repository',
+      ['today','body','train','progress','library'].every(name => fs.existsSync(path.join(ROOT,'img/hero-' + name + '.jpg'))));
+  chk('a dark legibility overlay sits over every photograph',
+      bands.every(name => css.includes('.masthead-' + name + '::before')) &&
+      /linear-gradient\(90deg,rgba\(9,9,9,\.92\)/.test(css));
+  chk('both themes keep cinematic bands with independent light text',
+      !/:root\[data-theme="paper"\][^{]*\.masthead-today[^}]*background:none/.test(css) &&
+      /\.masthead-title\{color:#F7F5F0\}/.test(css));
+  const buildPy = fs.readFileSync(path.join(ROOT,'build.py'),'utf8');
+   chk('the build inlines ../img/*.jpg as data URIs, so the single file has no asset folder',
+      buildPy.includes('../img/') && buildPy.includes('data_uri("img/" + m.group(1)') && buildPy.includes('.jpg'));
+}
+
+/* ================================================================ */
+group('2f. Onboarding availability is two sliders, not chips');
+{
+  const scr = fs.readFileSync(path.join(ROOT,'js/ui/screens.js'),'utf8');
+  const acts = fs.readFileSync(path.join(ROOT,'js/core/acts.js'),'utf8');
+  const availStart = scr.indexOf("if(step === 'avail'){");
+  const availBody = scr.slice(availStart, scr.indexOf("<div class=\"onb-actions\">", availStart));
+  chk('the days answer is a range input from 2 to 6, not chips',
+      /id="obDays" type="range" min="2" max="6" step="1"/.test(availBody) && !/class=\"chip/.test(availBody));
+  chk('session length is a range over the four planner durations',
+      /id="obMin" type="range" min="0" max="3" step="1"/.test(availBody));
+  chk('both sliders write through the delegated input path and keep their readout live',
+      /data-in="setOnbDays"/.test(availBody) && /data-in="setOnbMinutes"/.test(availBody) &&
+      /setOnbDays\(v\)[\s\S]*getElementById\('obDaysV'\)/.test(scr));
+  chk('the two actions are registered, so the keyscan and action table stay honest',
+      /ACT\('setOnbDays'/.test(acts) && /ACT\('setOnbMinutes'/.test(acts));
+  chk('the slider numerals use tabular figures at display size',
+      /\.slide-num\{[^}]*font-variant-numeric:tabular-nums/.test(css) && /\.slide-num\{[^}]*font-size:clamp\(72px/.test(css));
+  chk('range thumbs are the action colour, not ink',
+      /input\[type=range\]::-webkit-slider-thumb\{[^}]*background:var\(--action\)/.test(css));
+}
+
+/* ================================================================ */
+group('2g. Readiness ring on Today: same number, decorative, static');
+{
+  const comp = fs.readFileSync(path.join(ROOT,'js/ui/components.js'),'utf8');
+  const scr = fs.readFileSync(path.join(ROOT,'js/ui/screens.js'),'utf8');
+  chk('Today passes ring:true to the existing readinessMeter (no new score)',
+      /readinessMeter\(ids\.length \? d\.ratio : null, null, \{showDef:false, ring:true\}\)/.test(scr));
+  chk('the ring draws the same rounded pct as the figure',
+      /stroke-dasharray="' \+ pct \+ ' 100"/.test(comp));
+  chk('the ring is aria-hidden so the figure is the only value announced',
+      /class="ring" viewBox="0 0 36 36" aria-hidden="true"/.test(comp));
+  chk('the ring has no animation or transition rule',
+      !/\.ring[^{]*\{[^}]*(animation|transition)/.test(css));
+  chk('no-ring meter (null value) never draws a ring',
+      /if\(value === null \|\| value === undefined\)\{[\s\S]*?return/.test(comp) &&
+      comp.indexOf('const ring = o.ring') > comp.indexOf('if(value === null'));
+}
+
+/* ================================================================ */
+group('2h. Progress highlight and bottom-sheet pickers');
+{
+  const comp = fs.readFileSync(path.join(ROOT,'js/ui/components.js'),'utf8');
+  const scr = fs.readFileSync(path.join(ROOT,'js/ui/screens.js'),'utf8');
+  const wk = fs.readFileSync(path.join(ROOT,'js/ui/workout.js'),'utf8');
+  const acts = fs.readFileSync(path.join(ROOT,'js/core/acts.js'),'utf8');
+  chk('Progress volume chart asks for one highlighted series (largest value)',
+      /barChart\(\{[^}]*highlightMax: true/.test(scr) && /opts\.highlightMax/.test(comp));
+  chk('only one bar gets the highlight class; the rest stay neutral',
+      /chart-bar' \+ \(i === hiIdx \? ' hi' : ''\)/.test(comp) && /\.chart-bar\{fill:var\(--ink-3\)\}/.test(css) &&
+      /\.chart-bar\.hi\{fill:var\(--action\)\}/.test(css));
+  chk('the highlight is the data maximum, not a fixed or hand-picked series',
+      /r\.v > rows\[hiIdx\]\.v/.test(comp));
+  chk('rest durations open a bottom sheet of the four planner values',
+      /function openRestPicker[\s\S]*\[60, 90, 120, 180\]/.test(wk) && /ACT\('openRestPicker'/.test(acts));
+  chk('the rest picker reuses setPlanRest, so the stored data path is unchanged',
+      /function setPlanRestPick\(sec\)\{ setPlanRest\(sec\); closeSheet\(\); \}/.test(wk));
+  chk('rep counts open a sheet of 1 to 30 that writes through setVal',
+      /for\(let n = 1; n <= 30; n\+\+\)/.test(wk) && /function pickRep[\s\S]*setVal\(ei, si, attr, String\(n\)\)/.test(wk));
+  chk('the reps range suffix is the picker button, so the field row keeps its height',
+      /f\.key === 'reps'\s*\?\s*'<button type="button" class="u u-btn"[^']*data-act="openRepPicker"/.test(wk) &&
+      /data-in="setVal"/.test(wk));
+  chk('the picker grid cells are at least the 44 px target size',
+      /\.pick\{min-height:var\(--hit\);min-width:var\(--hit\)/.test(css));
+  chk('the selected picker value is shown by colour and aria-pressed, not colour alone',
+      /aria-pressed="' \+ \(sec === cur\)/.test(wk) && /\.pick\.on,\.pick\[aria-pressed="true"\]/.test(css));
+}
+
+/* ================================================================ */
+group('2i. Recovery diagram label on the orange box, and the Retour chip');
+{
+  chk('the label on the orange accent box uses the on-action ink, not the muted tech ink',
+      /\.d-box\.accent \+ \.d-t\{fill:var\(--on-action\)\}/.test(css));
+  chk('the module Retour chip is the only nowrap chip, so no other header is widened',
+      /\.chip\.chip-keep\{white-space:nowrap/.test(css) && !/\.aside \.chip\{white-space:nowrap/.test(css));
+}
+
+/* ================================================================ */
+group('2j. Layout fixes: Retour wraps, search placeholder fits, unit never wraps alone');
+{
+  const scr2 = fs.readFileSync(path.join(ROOT,'js/ui/screens.js'),'utf8');
+  const mod2 = fs.readFileSync(path.join(ROOT,'js/ui/modules.js'),'utf8');
+  const modes = fs.readFileSync(path.join(ROOT,'js/i18n/modes.js'),'utf8');
+  chk('the module header may wrap, so the Retour chip drops to its own line instead of overflowing',
+      /sect sect-wrap/.test(mod2) && /\.sect\.sect-wrap\{flex-wrap:wrap}/.test(css) && /\.sect\.sect-wrap > \.aside\{margin-inline-start:auto\}/.test(css));
+  const frLine = (modes.match(/"plan\.searchEx": "[^"]*"/g) || [])[1];  /* en, then fr */
+  const frLen = frLine ? frLine.length : 999;
+  chk('the French library placeholder is short enough to show whole in the field at 390 px',
+      !!frLine && frLen < 60);
+  chk('the Programme summary joins its unit with non-breaking spaces',
+      scr2.indexOf('the unit never wraps alone') > 0 && scr2.indexOf('u00a0') > 0);
+}
+
+/* ================================================================ */
+group('2k. Chart labels: one number format');
+{
+  const cmp = fs.readFileSync(path.join(ROOT,'js/ui/components.js'),'utf8');
+  const bcStart = cmp.indexOf('function barChart('); const bcBody = cmp.slice(bcStart, cmp.indexOf('\n}\n', bcStart));
+  chk('bar labels, tooltips and the screen-reader list all use the one formatter',
+      bcBody.indexOf('const fmtV = v => v >= 100') > 0 && (bcBody.match(/fmtV\(rows\[0\]\.v\)|fmtV\(r\.v\)/g) || []).length === 4 &&
+      bcBody.indexOf('Math.round(r.v*10)/10') < 0);
+}
+
+/* ================================================================ */
+group('2l. Metric text values break between words, not inside them');
+{
+  const ci = css.indexOf('.metric .v:not(.num){');
+  chk('text metric values wrap between words only (no mid-word break at 320 px)',
+      ci > 0 && css.slice(ci, css.indexOf('}', ci)).indexOf('overflow-wrap:break-word') > 0 && css.slice(ci, css.indexOf('}', ci)).indexOf('clamp(18px') > 0);
+}
+
+/* ================================================================ */
+group('2m. Sheet focus: pickers start on their value; text sheets never auto-focus a field');
+{
+  const scr3 = fs.readFileSync(path.join(ROOT,'js/ui/screens.js'),'utf8');
+  const si = scr3.indexOf('function sheet(title, bodyHtml)'); const sb = scr3.slice(si, scr3.indexOf('\n}\n', si));
+  chk('a picker sheet focuses its selected option, falling back to the first',
+      sb.indexOf("querySelector('.pick.on')") > 0 && sb.indexOf("querySelector('.pick')") > 0);
+  chk('the sheet never focuses a text field on open (no unrequested keyboard)',
+      sb.indexOf('input') < 0 && sb.indexOf('textarea') < 0);
+}
+
+group('2n. Hero bands sit inside the content column at desktop width');
+{
+  const i = css.indexOf('@media (min-width:1024px)', css.indexOf('.masthead-body'));
+  const seg = i >= 0 ? css.slice(i, css.indexOf('}', css.indexOf('}', i) + 1) + 1) : '';
+  chk('at 1024 px and up the masthead bands drop the full-bleed negative margin',
+      i >= 0 && /masthead-today,\.masthead-body,\.masthead-train,\.masthead-progress,\.masthead-library,\.masthead-profile\{margin-inline:0/.test(seg));
+}
+
+group('2o. Three visible fixes: programme summary wrap, chart decimals, placeholder source');
+{
+  const scr4 = fs.readFileSync(path.join(ROOT, 'js/ui/screens.js'), 'utf8');
+  chk('the programme summary binds equipment and unit with non-breaking spaces',
+      scr4.indexOf(".replace(/ /g, '\\u00a0')") > 0 && scr4.indexOf("join('\\u00a0·\\u00a0')") > 0);
+  const comp = fs.readFileSync(path.join(ROOT, 'js/ui/components.js'), 'utf8');
+  chk('bar labels under 100 share one decimal rule across the chart',
+      comp.indexOf('const oneDp = rows.some') > 0 && comp.indexOf('oneDp ? (Math.round(v*10)/10).toFixed(1)') > 0);
+}
+
+group('2p. Loading veil: the mark draws, and stays long enough to be seen');
+{
+  const cssB = fs.readFileSync(path.join(ROOT, 'css/app.css'), 'utf8');
+  const mot = fs.readFileSync(path.join(ROOT, 'js/ui/motion.js'), 'utf8');
+  chk('each boot stroke draws by scaling from its left edge, not by fading',
+      /\.app-boot-mark \.bs\{[^}]*transform:scaleX\(0\)[^}]*bs-draw/.test(cssB) && !/tally-draw/.test(cssB));
+  chk('the closing stroke keeps its rotation on a wrapping group, not a transform attribute',
+      /<g transform="rotate\(-16 12 12\)"><rect class="bs bs5"/.test(fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8')));
+  chk('a new screen staggers its top-level blocks in, through the shared helper',
+      /function transitionView[\s\S]*?staggerIn\(body, \{ selector: ':scope > \*' \}\)/.test(mot));
+  chk('the veil waits for the mark before it lifts (minimum 900 ms on the page clock)',
+      /const BOOT_MIN_MS = 900;/.test(mot) && mot.indexOf('BOOT_MIN_MS - elapsed') > 0);
+}
+
+/* ================================================================ */
+group('2c. Theme preference: dark by default, paper on request');
+{
+  const prof = require(path.join(ROOT, 'js/core/profile.js'));
+  chk('the default display theme is dark', prof.DISPLAY_DEFAULTS.theme === 'dark', String(prof.DISPLAY_DEFAULTS.theme));
+  const meta = { c: '', setAttribute(k, v){ if(k === 'content') this.c = v; } };
+  global.document = { documentElement: { dataset: {} }, querySelector: () => meta };
+  global.window = { matchMedia: () => ({ matches: false }) };
+  prof.applyDisplay({ display: { theme: 'paper' } });
+  chk('a paper preference sets data-theme=paper', document.documentElement.dataset.theme === 'paper');
+  chk('and the browser theme colour follows the paper canvas', meta.c === '#F1EBDD', meta.c);
+  prof.applyDisplay({ display: {} });
+  chk('no preference means dark: no data-theme attribute', document.documentElement.dataset.theme === undefined);
+  chk('and the browser theme colour is the near-black canvas', meta.c === '#090909', meta.c);
+  prof.applyDisplay({ display: { theme: 'paper' } });
+  prof.applyDisplay({ display: { theme: 'dark' } });
+  chk('switching back to dark removes the paper attribute', document.documentElement.dataset.theme === undefined);
+  delete global.document; delete global.window;
+}
+
 console.log('\n' + '='.repeat(64));
 if(fail === 0) console.log('\x1b[32m\x1b[1m  ALL ' + pass + ' DESIGN TESTS PASSED\x1b[0m');
 else { console.log('\x1b[31m\x1b[1m  ' + fail + ' FAILED\x1b[0m, ' + pass + ' passed'); failures.forEach(f => console.log('   - ' + f)); }

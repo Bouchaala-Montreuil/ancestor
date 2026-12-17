@@ -21,32 +21,32 @@ const RECOMMENDATION_RULES = {
   },
   'prog.increase': {
     id:'prog.increase', titleKey:'rule.prog.increase', howKey:'rule.prog.increase.how',
-    evidence:['acsm-2009-progression','schoenfeld-2017-load'], confidence:'moderate', version:1, updated:'2026-10-26',
+    evidence:['acsm-2009-progression','schoenfeld-2017-load'], confidence:'low', version:2, updated:'2026-11-01',
     feature:'session'
   },
   'prog.hold': {
     id:'prog.hold', titleKey:'rule.prog.hold', howKey:'rule.prog.hold.how',
-    evidence:['acsm-2009-progression'], confidence:'high', version:1, updated:'2026-10-26',
+    evidence:['acsm-2009-progression'], confidence:'low', version:2, updated:'2026-11-01',
     feature:'session'
   },
   'prog.reduce': {
     id:'prog.reduce', titleKey:'rule.prog.reduce', howKey:'rule.prog.reduce.how',
-    evidence:['acsm-2009-progression'], confidence:'moderate', version:1, updated:'2026-10-26',
+    evidence:['acsm-2009-progression'], confidence:'low', version:2, updated:'2026-11-01',
     feature:'session'
   },
   'prog.deload': {
     id:'prog.deload', titleKey:'rule.prog.deload', howKey:'rule.prog.deload.how',
-    evidence:['acsm-2009-progression'], confidence:'moderate', version:1, updated:'2026-10-26',
+    evidence:['acsm-2009-progression'], confidence:'low', version:2, updated:'2026-11-01',
     feature:'session'
   },
   'prog.plateau': {
     id:'prog.plateau', titleKey:'rule.prog.plateau', howKey:'rule.prog.plateau.how',
-    evidence:['acsm-2009-progression'], confidence:'moderate', version:1, updated:'2026-10-26',
+    evidence:['acsm-2009-progression'], confidence:'low', version:2, updated:'2026-11-01',
     feature:'session'
   },
   'prog.reentry': {
     id:'prog.reentry', titleKey:'rule.prog.reentry', howKey:'rule.prog.reentry.how',
-    evidence:['acsm-2009-progression'], confidence:'moderate', version:1, updated:'2026-10-26',
+    evidence:['acsm-2009-progression'], confidence:'low', version:2, updated:'2026-11-01',
     feature:'session'
   },
   'goal.repRange': {
@@ -61,7 +61,7 @@ const RECOMMENDATION_RULES = {
   },
   'recovery.estimate': {
     id:'recovery.estimate', titleKey:'rule.recovery.estimate', howKey:'rule.recovery.estimate.how',
-    evidence:['recovery-model-note'], confidence:'low', version:1, updated:'2026-10-26',
+    evidence:['recovery-model-note'], confidence:'low', version:2, updated:'2026-11-01',
     feature:'body'
   },
   'recovery.sleepBand': {
@@ -71,7 +71,7 @@ const RECOMMENDATION_RULES = {
   },
   'decision.ladder': {
     id:'decision.ladder', titleKey:'rule.decision.ladder', howKey:'rule.decision.ladder.how',
-    evidence:['recovery-model-note','watson-2015-sleep'], confidence:'low', version:1, updated:'2026-10-26',
+    evidence:['recovery-model-note','watson-2015-sleep'], confidence:'low', version:2, updated:'2026-11-01',
     feature:'home'
   },
   'volume.reviewBand': {
@@ -88,6 +88,30 @@ const RECOMMENDATION_RULES = {
 
 /* Audit trail. Newest first. Nothing reaches users without an entry here. */
 const RULE_CHANGELOG = [
+  { date:'2026-11-01', ruleId:'prog.increase', from:'v1', to:'v2',
+    rationale:'Use planned targets and require the recorded set count and a consistent level; preserve hold load and never invent assistance.',
+    sources:['acsm-2009-progression'], reviewer:'Engineering (not independently reviewed)', feature:'session' },
+  { date:'2026-11-01', ruleId:'prog.hold', from:'v1', to:'v2',
+    rationale:'Hold when the planned set count is missing or incomplete, use the easier level for mixed sets, and keep unknown assistance explicit.',
+    sources:['acsm-2009-progression'], reviewer:'Engineering (not independently reviewed)', feature:'session' },
+  { date:'2026-11-01', ruleId:'prog.reduce', from:'v1', to:'v2',
+    rationale:'Preserve the recorded load of a timed hold when adjusting its duration; do not invent missing assistance.',
+    sources:['acsm-2009-progression'], reviewer:'Engineering (not independently reviewed)', feature:'session' },
+  { date:'2026-11-01', ruleId:'prog.deload', from:'v1', to:'v2',
+    rationale:'Compare timed and assisted performance only when the recorded load or assistance is the same.',
+    sources:['acsm-2009-progression'], reviewer:'Engineering (not independently reviewed)', feature:'session' },
+  { date:'2026-11-01', ruleId:'prog.plateau', from:'v1', to:'v2',
+    rationale:'Flag stagnation only when the recorded assistance or hold load is comparable.',
+    sources:['acsm-2009-progression'], reviewer:'Engineering (not independently reviewed)', feature:'session' },
+  { date:'2026-11-01', ruleId:'prog.reentry', from:'v1', to:'v2',
+    rationale:'Increase assistance after a long gap rather than capping it with a repetition target.',
+    sources:['acsm-2009-progression'], reviewer:'Engineering (not independently reviewed)', feature:'session' },
+  { date:'2026-11-01', ruleId:'recovery.estimate', from:'v1', to:'v2',
+    rationale:'Count completed working sets across the last session, use the supplied history, and exclude future inputs and incomparable trends.',
+    sources:['recovery-model-note'], reviewer:'Engineering (not independently reviewed)', feature:'body' },
+  { date:'2026-11-01', ruleId:'decision.ladder', from:'v1', to:'v2',
+    rationale:'Use recent completed inputs, not future or stale self-reports, and explain which information was used.',
+    sources:['recovery-model-note'], reviewer:'Engineering (not independently reviewed)', feature:'home' },
   { date:'2026-10-26', ruleId:'prog.increase', from:'n/a', to:'v1',
     rationale:'Formalised the existing double-progression behaviour as a named, versioned rule so it can be cited and audited.',
     sources:['acsm-2009-progression','schoenfeld-2017-load'], reviewer:'ANCESTOR', feature:'session' },
@@ -172,12 +196,12 @@ function drivingEvidence(ruleId){
 /* ======================================================================== */
 
 /* Why this load for the next set of this exercise. */
-function explainProgression(state, exId, now){
+function explainProgression(state, exId, now, plan){
   now = now || Date.now();
   const ex = EX_BY_ID[exId];
   if(!ex) return null;
-  const rec = recommend(state, exId, now);
-  const hist = exerciseHistory(exId);
+  const rec = recommend(state, exId, now, plan);
+  const hist = exerciseHistory(exId, state, now).filter(h => workingSets(h.sets).length);
   const ruleId = 'prog.' + (rec.kind === 'baseline' ? 'baseline'
                           : rec.kind === 'increase' ? 'increase'
                           : rec.kind === 'reduce'   ? 'reduce'
@@ -214,27 +238,29 @@ function explainProgression(state, exId, now){
   };
 
   if(hist.length){
-    const last = hist[hist.length-1];
-    const hb = bestSetScore(workingSets(last.sets), ex, state.profile);
+    const last = hist[hist.length-1], usable=historyLoadUsable(last,ex);
+    const hb = usable ? bestSetScore(workingSets(last.sets), ex, state.profile) : null;
     out.history.push(stmt(RULE_KINDS.OBSERVATION,
-      t('why.prog.lastSession', { date: dateLabel(last.date), sets: last.sets.length,
-        load: hb ? formatSet(hb.set, ex, state.profile)
-                 : (Math.max.apply(null, last.sets.map(s=>+s.w||0)) + ' ' + unitName(state)) })));
+      t('why.prog.lastSession', { date: dateLabel(last.date), sets: workingSets(last.sets).length,
+        load: hb ? formatSet(hb.set, ex, state.profile) : t(usable ? 'log.noComparable' : 'intel.unitHistoryWithheld') })));
+    if(!hb) out.missing.push(t(usable ? 'log.noComparable' : 'intel.unitHistoryWithheld'));
+    if(rec.unitAssumed) out.missing.push(t('intel.unitLegacyAssumed'));
     out.dataUsed.push(t('why.data.setsFor', { ex: t('ex.'+exId) }));
   } else {
     out.missing.push(t('why.missing.noHistory'));
   }
-  const rng = exTargetRange(ex);
+  const rng = {lo:rec.lo, hi:rec.hi, unit:rec.rangeUnit};
   if(rng.unit === 'reps'){
-    out.dataUsed.push(t('why.data.repRange', { lo: rng.lo, hi: rng.hi }));
+    out.dataUsed.push(numExpr(t('why.data.repRange', { lo: rng.lo, hi: rng.hi })));
   } else {
     const u = (state.profile && state.profile.unit) || 'kg';
-    out.dataUsed.push(t('why.data.rangeOther', { lo: rng.lo, hi: rng.hi,
-      unit: rng.unit === 'time' ? t('log.unit.s') : distanceUnit(u) }));
+    const shown = n => rng.unit === 'distance' ? Math.round(toDisplayDistance(n, u)*10)/10 : n;
+    out.dataUsed.push(numExpr(t('why.data.rangeOther', { lo: shown(rng.lo), hi: shown(rng.hi),
+      unit: rng.unit === 'time' ? t('log.unit.s') : distanceUnit(u) })));
   }
-  out.dataUsed.push(t('why.data.effortTarget', { rir: ex.rir }));
-  if(hist.some(h => (h.sets||[]).some(s => s && s.rir !== null && s.rir !== undefined))) out.dataUsed.push(t('why.data.rirLogged'));
-  else out.missing.push(t('why.missing.noRir'));
+  out.dataUsed.push(t('why.data.effortTarget', { rir: rec.rir }));
+  if(hist.length && workingSets(hist[hist.length-1].sets).some(s => num(s.rir) !== null && num(s.rir) >= 0)) out.dataUsed.push(t('why.data.rirLogged'));
+  else if(hist.length) out.missing.push(t('why.missing.lastRir'));
 
   (rec.reasons || []).forEach(r => out.reasoning.push(stmt(RULE_KINDS.ALGORITHM, r.text)));
   out.reasoning.push(stmt(RULE_KINDS.PRINCIPLE, t('why.prog.principle'),
@@ -244,8 +270,11 @@ function explainProgression(state, exId, now){
   out.assumptions.push(t('why.assume.techniqueOwnJudgement'));
   out.assumptions.push(t('why.assume.sameExercise'));
 
-  out.alternatives.push({ label:t('why.alt.holdLoad'), note:t('why.alt.holdLoad.n') });
-  out.alternatives.push({ label:t('why.alt.smallJump'), note:t('why.alt.smallJump.n') });
+  if(hist.length){
+    out.alternatives.push({ label:t('why.alt.repeatTarget'), note:t('why.alt.repeatTargetNote') });
+    if(rec.axis === 'load' && rec.load !== null)
+      out.alternatives.push({ label:t('why.alt.smallJump'), note:t('why.alt.smallJump.n') });
+  }
   out.alternatives.push({ label:t('why.alt.swapExercise'), note:t('why.alt.swapExercise.n') });
 
   out.distinguish.push({ kind:RULE_KINDS.OBSERVATION, text:t('why.dist.observation') });
@@ -255,44 +284,49 @@ function explainProgression(state, exId, now){
 }
 
 /* Why this training decision today. */
-function explainDecision(state, exIds, now){
+function explainDecision(state, exIds, now, plan){
   now = now || Date.now();
-  const d = decide(state, exIds || [], now);
+  const d = plan ? decidePlan(state, plan, now) : decide(state, exIds || [], now);
   const out = {
     kind:'decision',
     rule: ruleBlock('decision.ladder'),
-    what: t('decision.' + (d.state === 'train' ? 'train' : (d.state === 'light' || d.state === 'caution') ? 'modify' : 'rest')),
+    what: t('decision.' + (d.state === 'unknown' ? 'unknown' : d.state === 'train' ? 'train' : (d.state === 'light' || d.state === 'caution') ? 'modify' : 'rest')),
     goal: goalLine(state),
     history: [], preferences: [], dataUsed: [], reasoning: [],
     assumptions: [], missing: [], confidence:'low',
     alternatives: [], lessons:['sleep-recovery','training-principles'], distinguish:[]
   };
 
-  const recent = state.sessions.slice().sort((a,b)=>b.date-a.date).slice(0,3);
+  const recent = state.sessions.filter(s => s.date <= now).sort((a,b)=>b.date-a.date).slice(0,3);
   if(recent.length){
     out.history.push(stmt(RULE_KINDS.OBSERVATION,
       t('why.dec.recent', { n: recent.length, date: dateLabel(recent[0].date) })));
     out.dataUsed.push(t('why.data.sessionDates'));
   } else out.missing.push(t('why.missing.noSessions'));
 
-  const ss = sleepStats(state.sleep, now, 7);
-  if(ss.avg !== null){
+  const sleep = sleepInput(state, now), ss = sleep.stats;
+  if(sleep.source === 'logged'){
     out.history.push(stmt(RULE_KINDS.OBSERVATION, t('why.dec.sleep', { h: Math.round(ss.avg*10)/10, n: ss.n })));
     out.dataUsed.push(t('why.data.reportedSleep'));
+  } else if(sleep.source === 'usual'){
+    out.preferences.push(stmt(RULE_KINDS.OBSERVATION, t('rec.sleep.usual') + ': ' + sleep.hours + ' h'));
+    out.dataUsed.push(t('rec.sleep.usual'));
   } else out.missing.push(t('why.missing.noSleep'));
 
   const sh = shiftsOverlapping(state.shifts, now-7*86400000, now);
-  if(sh.length){
-    out.preferences.push(stmt(RULE_KINDS.OBSERVATION, t('why.dec.shifts', { n: sh.length })));
-    out.dataUsed.push(t('why.data.workShifts'));
-  } else out.missing.push(t('why.missing.noShifts'));
+  if(sh.length) out.preferences.push(stmt(RULE_KINDS.OBSERVATION, t('why.dec.shifts', { n: sh.length })));
+  const shiftUsed = (d.reasons || []).some(r => r.k === 'shift' || r.k === 'shiftNext');
+  if(shiftUsed) out.dataUsed.push(t('why.data.workShifts'));
+  else if(!sh.length && !nextShift(state.shifts, now, 6)) out.missing.push(t('why.missing.noShifts'));
 
-  const feel = latestFeeling();
-  if(feel){
+  const feel = latestFeeling(state, now);
+  if(feel && now - feel.date < 36*3600000){
     out.preferences.push(stmt(RULE_KINDS.OBSERVATION, t('why.dec.feel')));
     out.dataUsed.push(t('why.data.reportedFeel'));
-  } else out.missing.push(t('why.missing.noFeel'));
+  } else out.missing.push(t('why.missing.noRecentFeel'));
 
+  if((d.reasons||[]).some(r => ['medicalContext','ageContext','stressContext','familyContext','localSoreness'].indexOf(r.k) >= 0))
+    out.dataUsed.push(t('intel.contextUsed'));
   (d.reasons||[]).forEach(r => out.reasoning.push(stmt(RULE_KINDS.ALGORITHM, r.text)));
   (d.uncertainties||[]).forEach(u => out.missing.push(u));
   out.reasoning.push(stmt(RULE_KINDS.PRINCIPLE, t('why.dec.principle'), 'watson-2015-sleep'));
@@ -334,13 +368,16 @@ function explainRecovery(state, muscle, now){
   (r.parts||[]).forEach(p => {
     const label = t(p.labelKey);
     const note = p.noteKey
-      ? (p.noteN !== undefined ? p.noteN + ' ' + t(p.noteKey) : t(p.noteKey)) +
+      ? (p.noteHours != null ? p.noteHours + ' h · ' : '') +
+        (p.noteN !== undefined ? p.noteN + ' ' + t(p.noteKey) : t(p.noteKey)) +
         (p.noteIrregular ? ', ' + t('rec.sleep.irregular') : '')
       : '';
     out.reasoning.push(stmt(RULE_KINDS.ALGORITHM,
       t('why.rec.factor', { label: label, f: p.f.toFixed(2) })));
     out.dataUsed.push(label + (note ? ' (' + note + ')' : ''));
   });
+  const sleep = sleepInput(state, now);
+  if(sleep.source === 'usual') out.missing.push(t('sleep.usualWarning', {h:sleep.hours}));
   out.reasoning.push(stmt(RULE_KINDS.PRINCIPLE, t('why.rec.principle'), 'recovery-model-note'));
   out.assumptions.push(t('why.assume.estimateNotMeasurement'));
   out.assumptions.push(t('why.assume.boundedAdaptation'));
@@ -357,7 +394,7 @@ function explainRecovery(state, muscle, now){
 function explainVolume(state, now){
   now = now || Date.now();
   const from = now - 7*86400000;
-  const rev = volumeReview(state, from);
+  const rev = volumeReview(state, from, now);
   const flagged = rev.filter(r => r.flag);
   const out = {
     kind:'volume',

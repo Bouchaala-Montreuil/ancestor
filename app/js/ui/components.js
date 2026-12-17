@@ -305,13 +305,17 @@ function anatomyFigure(state, opts){
 function readinessMeter(value, stateKey, opts){
   const o = opts || {};
   if(value === null || value === undefined){
-    return '<div class="readiness"><div class="v" style="font-size:15px">' + esc(t('home.insufficient')) +
-           '</div><div class="bar"><i style="width:0%"></i></div><div class="cap">' +
-           esc(t('readiness.noscore')) + '</div></div>';
+    return '<div class="readiness is-unknown"><div class="v" aria-hidden="true">—</div>' +
+           '<div class="cap">' + esc(t('readiness.noscore')) + '</div></div>';
   }
   const rounded = Math.round(value*100/5)*5;
   const pct = Math.max(0, value < 1 ? Math.min(95, rounded) : Math.min(100, rounded));
-  return '<div class="readiness">' +
+  /* The ring is the same rounded number drawn as an arc: no new score, no
+     animation. It is decorative (aria-hidden); the figure is the value. */
+  const ring = o.ring ? '<svg class="ring" viewBox="0 0 36 36" aria-hidden="true" focusable="false">' +
+    '<circle class="track" cx="18" cy="18" r="15.9" pathLength="100"/>' +
+    '<circle class="arc" cx="18" cy="18" r="15.9" pathLength="100" stroke-dasharray="' + pct + ' 100"/></svg>' : '';
+  return '<div class="readiness' + (o.ring ? ' has-ring' : '') + '">' + ring +
     '<div class="v">' + pct + '<small>%</small></div>' +
     '<div class="bar"><i style="width:' + pct + '%"></i></div>' +
     '<div class="cap">' + esc(t('readiness.label')) + '</div>' +
@@ -321,8 +325,8 @@ function readinessMeter(value, stateKey, opts){
 }
 
 /* ------------------------------------------------------------- METRICS */
-/* A metric can carry an explanation. The explanation is reachable by pointer,
-   by keyboard focus and by assistive technology — not hover alone.
+/* A metric can carry an explanation. Its disclosure works by pointer and
+   keyboard, and exposes its state to assistive technology.
    When `numKey` is given and `value` is numeric, hydrateMotion() animates
    from the previous real value to the new real value. */
 function metric(key, value, unit, delta, tip, numKey, decimals){
@@ -333,9 +337,10 @@ function metric(key, value, unit, delta, tip, numKey, decimals){
     : ' class="v"';
   return '<div class="metric">' +
     '<div class="k">' + esc(key) +
-      (tip ? '<button type="button" class="tip" aria-label="' + esc(tip) + '" ' +
-             'data-tip="' + esc(tip) + '">?</button>' : '') +
+      (tip ? '<button type="button" class="tip" aria-label="' + esc(key + ' — ' + tip) + '" ' +
+             'aria-expanded="false" data-act="toggleMetricTip">?</button>' : '') +
     '</div>' +
+    (tip ? '<p class="metric-help" hidden>' + esc(tip) + '</p>' : '') +
     '<div' + vAttrs + '>' + esc(value) + (unit ? '<small>' + esc(unit) + '</small>' : '') + '</div>' +
     (delta ? '<div class="d">' + esc(delta) + '</div>' : '') + '</div>';
 }
@@ -447,11 +452,8 @@ function lineChart(opts){
   const dots = pts.map((p,i) => {
     const valTxt = p.text ? p.text : ((Math.round(p.v*10)/10) + (unit ? ' ' + unit : ''));
     const fullTip = p.label + ' — ' + valTxt + (p.best ? ' (' + t('chart.pr') + ')' : '');
-    const jsTip = fullTip.replace(/\\/g,'\\\\').replace(/'/g,"\\'");
     return '<g class="chart-pt" tabindex="0" role="listitem" aria-label="' + esc(fullTip) + '" ' +
-      'onmouseenter="showChartTip(\'' + tipId + '\',\'' + esc(jsTip) + '\')" ' +
-      'onfocus="showChartTip(\'' + tipId + '\',\'' + esc(jsTip) + '\')" ' +
-      'data-act="showChartTip" data-a1="' + tipId + '" data-a2="' + esc(jsTip) + '">' +
+      'data-focus="showChartTip" data-hover="showChartTip" data-act="showChartTip" data-a1="' + tipId + '" data-a2="' + esc(fullTip) + '">' +
       '<circle cx="' + x(i).toFixed(1) + '" cy="' + y(p.v).toFixed(1) + '" r="11" fill="transparent"/>' +
       (p.best
         ? '<circle class="dv-dot best" style="animation-delay:' +
@@ -498,6 +500,16 @@ function barChart(opts){
   const max = sc.max || 1;
   const bw = (W-PL-PR)/rows.length;
   const u = opts.unit || '';
+  /* One number format for every label in the chart: whole numbers from 100 up
+     (volume totals), one decimal below. 2640 and 2620.8 both read 2640 / 2621. */
+  const oneDp = rows.some(r => r.v < 100 && Math.abs(r.v - Math.round(r.v)) >= 0.05);
+  const fmtV = v => v >= 100 ? String(Math.round(v)) : oneDp ? (Math.round(v*10)/10).toFixed(1) : String(Math.round(v));
+  /* One highlighted series: the largest value, when the caller asks for it.
+     The rule is the data's own maximum, so nothing is chosen for effect. */
+  let hiIdx = -1;
+  if(opts.highlightMax){
+    rows.forEach((r,i) => { if(r.v > 0 && (hiIdx < 0 || r.v > rows[hiIdx].v)) hiIdx = i; });
+  }
   let g = '';
   sc.labels.forEach(v => {
     const yy = PT + (1 - v/max)*(H-PT-PB);
@@ -509,36 +521,33 @@ function barChart(opts){
   rows.forEach((r,i) => {
     const h = (r.v/max)*(H-PT-PB);
     const bx = PL + i*bw + bw*0.16, bwid = bw*0.68;
-    const tipTxt = (r.name || r.short) + ' — ' + Math.round(r.v*10)/10 + (u ? ' ' + u : '');
-    const jsTip = tipTxt.replace(/\\/g,'\\\\').replace(/'/g,"\\'");
+    const tipTxt = (r.name || r.short) + ' — ' + fmtV(r.v) + (u ? ' ' + u : '');
     /* A zero is a zero: a 2 px stub on the axis, never a 1 px sliver that
        pretends to be a very small value. */
     const zero = !(r.v > 0);
     g += '<g class="chart-bar-g" tabindex="0" role="listitem" aria-label="' + esc(tipTxt) + '" ' +
-         'onmouseenter="showChartTip(\'' + tipId + '\',\'' + esc(jsTip) + '\')" ' +
-         'onfocus="showChartTip(\'' + tipId + '\',\'' + esc(jsTip) + '\')" ' +
-         'data-act="showChartTip" data-a1="' + tipId + '" data-a2="' + esc(jsTip) + '">' +
+         'data-focus="showChartTip" data-hover="showChartTip" data-act="showChartTip" data-a1="' + tipId + '" data-a2="' + esc(tipTxt) + '">' +
          (zero
            ? '<rect class="chart-bar zero" x="' + bx.toFixed(1) + '" y="' + (H-PB-2) +
              '" width="' + bwid.toFixed(1) + '" height="2"/>'
-           : '<rect class="chart-bar" style="animation-delay:' + (i*45) + 'ms" x="' + bx.toFixed(1) +
+           : '<rect class="chart-bar' + (i === hiIdx ? ' hi' : '') + '" style="animation-delay:' + (i*45) + 'ms" x="' + bx.toFixed(1) +
              '" y="' + (H-PB-h).toFixed(1) + '" width="' + bwid.toFixed(1) +
              '" height="' + h.toFixed(1) + '"/>') +
          '<title>' + esc(tipTxt) + '</title>' +
          (zero ? '' :
            '<text class="dv-value" x="' + (bx+bwid/2).toFixed(1) + '" y="' + Math.max(PT + 8, H-PB-h-7).toFixed(1) +
-           '" text-anchor="middle">' + (Math.round(r.v*10)/10) + '</text>') +
+           '" text-anchor="middle">' + fmtV(r.v) + '</text>') +
          '<text class="dv-xtick" x="' + (bx+bwid/2).toFixed(1) + '" y="' + (H-14) +
          '" text-anchor="middle">' + esc(r.short) + '</text></g>';
   });
-  const srList = rows.map(r => (r.name || r.short) + ' ' + Math.round(r.v*10)/10).join(', ');
+  const srList = rows.map(r => (r.name || r.short) + ' ' + fmtV(r.v)).join(', ');
   return '<div class="chart-hd"><span class="t">' + esc(opts.title) + '</span><span class="p">' +
     esc(opts.period) + ' · ' + esc(t('chart.unit')) + ': ' + esc(u) + '</span></div>' +
     '<svg class="chart chart-anim" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="' + esc(opts.title) + '">' +
     '<g role="list">' + g + '</g>' +
     '<line class="dv-axis" x1="' + PL + '" y1="' + (H-PB) + '" x2="' + (W-PR) + '" y2="' + (H-PB) + '"/></svg>' +
     '<div class="chart-legend"><span class="chart-tip-readout mono" id="' + tipId + '" aria-live="polite">' +
-    esc(rows[0] ? ((rows[0].name || rows[0].short) + ' — ' + Math.round(rows[0].v*10)/10 + (u ? ' ' + u : '')) : '') +
+    esc(rows[0] ? ((rows[0].name || rows[0].short) + ' — ' + fmtV(rows[0].v) + (u ? ' ' + u : '')) : '') +
     '</span></div>' +
     '<p class="sr-only">' + esc(opts.title + ': ' + srList) + '</p>';
 }
@@ -547,23 +556,24 @@ function barChart(opts){
 function timelineStrip(state, now){
   const p = state.profile || {};
   const anchor = p.usualWake != null ? p.usualWake : 4;
+  const today = bioDayStart(now, anchor);
   let h = '<div class="tl">';
   for(let i=0;i<7;i++){
-    const d0 = bioDayStart(now + i*86400000, anchor), d1 = d0 + 86400000;
+    const d0 = bioDayOffset(today, i, anchor), d1 = bioDayOffset(today, i+1, anchor), span = d1-d0;
     let blocks = '';
     (state.sleep||[]).forEach(r => {
       const s = sleepRange(r); if(!s) return;
       if(s.end > d0 && s.start < d1){
-        const a = Math.max(0,(s.start-d0)/86400000), b = Math.min(1,(s.end-d0)/86400000);
+        const a = Math.max(0,(s.start-d0)/span), b = Math.min(1,(s.end-d0)/span);
         blocks += '<div class="sleep" style="top:' + (a*100).toFixed(1) + '%;height:' + ((b-a)*100).toFixed(1) + '%"></div>';
       }
     });
     shiftsOverlapping(state.shifts, d0, d1).forEach(s => {
-      const a = Math.max(0,(s.range.start-d0)/86400000), b = Math.min(1,(s.range.end-d0)/86400000);
+      const a = Math.max(0,(s.range.start-d0)/span), b = Math.min(1,(s.range.end-d0)/span);
       blocks += '<div class="shift" style="top:' + (a*100).toFixed(1) + '%;height:' + ((b-a)*100).toFixed(1) + '%"></div>';
     });
     const isNow = now >= d0 && now < d1;
-    if(isNow) blocks += '<div class="now" style="top:' + (((now-d0)/86400000)*100).toFixed(1) + '%"></div>';
+    if(isNow) blocks += '<div class="now" style="top:' + (((now-d0)/span)*100).toFixed(1) + '%"></div>';
     h += '<div class="tlcol"><div class="lab">' + esc(dayLabel(d0, 'narrow')) + '</div>' +
          '<div class="track">' + blocks + '</div>' +
          '<div class="mk">' + new Date(d0).getDate() + '</div></div>';
@@ -782,224 +792,15 @@ function exerciseThumbSvg(ex){
   return '<span class="ex-thumb" aria-hidden="true">' + exerciseFigureSideSvg(ex, side) + '</span>';
 }
 
-/* Movement patterns, drawn once, in one grammar.
-   ---------------------------------------------------------------------
-   These eleven diagrams were four different drawing styles: stroke widths from
-   1.6 to 3, round caps on some and not others, heads as circles of two sizes,
-   and 47 hardcoded hex colours that no theme could reach. They now share one
-   rule, and it is the mark's rule:
-
-     body    ink, 3.2, square caps, straight segments only
-     joint   a 3.2 solid square
-     head    an 11 solid square — mass, never a circle
-     load    a bar with two plates
-     force   one burnt arrow: the direction the load is driven
-     range   a dashed burnt arc and a dot at the joint doing the work
-     ground  a hairline, only under a supported body
-
-   Colour comes from classes (.k-i, .k-b, .k-r) defined in the stylesheet, so
-   the drawings finally follow the palette like everything else. */
-const INK = 'k-i', BURNT = 'k-b', RULE = 'k-r';   /* classes, not hexes */
-const seg = (x1, y1, x2, y2) =>
-  `<path class="${INK}" d="M${x1} ${y1}L${x2} ${y2}" stroke-width="3.2"/>`;
-/* Small, solid, square. Four of these and a head should never be confused:
-   the head is 11, a joint is 3.2. */
-const joint = (x, y, s) => {
-  s = s || 3.2;
-  return `<rect class="${INK}" x="${(x - s / 2).toFixed(1)}" y="${(y - s / 2).toFixed(1)}" width="${s}" height="${s}"/>`;
-};
-const head = (x, y) =>
-  `<rect class="${INK}" x="${x - 5.5}" y="${y - 5.5}" width="11" height="11"/>`;
-const ground = (y, x1, x2) =>
-  `<path class="${RULE}" d="M${x1 === undefined ? 14 : x1} ${y}L${x2 === undefined ? 126 : x2} ${y}" stroke-width="1.6"/>`;
-const force = (x1, y1, x2, y2) => {
-  const a = Math.atan2(y2 - y1, x2 - x1), L = 7;
-  const p1 = [x2 - L * Math.cos(a - 0.42), y2 - L * Math.sin(a - 0.42)];
-  const p2 = [x2 - L * Math.cos(a + 0.42), y2 - L * Math.sin(a + 0.42)];
-  return `<path class="${BURNT}" d="M${x1} ${y1}L${x2} ${y2}" stroke-width="2.4"/>` +
-         `<path class="${BURNT}" d="M${p1[0].toFixed(1)} ${p1[1].toFixed(1)}L${x2} ${y2}L${p2[0].toFixed(1)} ${p2[1].toFixed(1)}" stroke-width="2.4"/>`;
-};
-const bar = (x, y, w) =>
-  `<path class="${INK}" d="M${x - w / 2} ${y}L${x + w / 2} ${y}" stroke-width="2.4"/>` +
-  `<rect class="${INK}" x="${x - w / 2 - 4}" y="${y - 6.5}" width="5" height="13"/>` +
-  `<rect class="${INK}" x="${x + w / 2 - 1}" y="${y - 6.5}" width="5" height="13"/>`;
-const arc = (cx, cy, r, a0, a1) => {
-  const p = a => [cx + r * Math.cos(a), cy + r * Math.sin(a)];
-  const s = p(a0), e = p(a1);
-  const large = Math.abs(a1 - a0) > Math.PI ? 1 : 0;
-  const sweep = a1 > a0 ? 1 : 0;
-  return `<path class="${BURNT}" d="M${s[0].toFixed(1)} ${s[1].toFixed(1)}A${r} ${r} 0 ${large} ${sweep} ${e[0].toFixed(1)} ${e[1].toFixed(1)}" stroke-width="1.6" stroke-dasharray="4 3"/>`;
-};
-const hot = (x, y) => `<circle class="${BURNT}" cx="${x}" cy="${y}" r="2.6"/>`;
-
-const KIN = {};
-
-/* Horizontal push, lying: a bench, a body on it, the bar above the hands. */
-KIN.pushH =
-  ground(88, 16, 124) +
-  seg(24, 70, 104, 70) +                      /* the bench */
-  seg(34, 70, 34, 86) + seg(94, 70, 94, 86) + /* its legs */
-  seg(56, 64, 92, 64) +                       /* the torso, lying */
-  head(46, 62) +
-  joint(56, 64) + joint(92, 64) +
-  seg(92, 64, 104, 68) + joint(104, 68) +     /* legs to the floor */
-  seg(104, 68, 108, 86) +
-  seg(56, 64, 56, 44) + joint(56, 44) +       /* upper arm */
-  seg(56, 44, 76, 40) + joint(76, 40) +       /* forearm */
-  bar(76, 34, 34) +                           /* the bar */
-  force(120, 64, 120, 26) +
-  hot(56, 44);
-
-/* Vertical push: standing, pressing overhead. */
-KIN.pushV =
-  ground(88) +
-  head(70, 14) + seg(70, 24, 70, 60) + joint(70, 60) +
-  seg(70, 60, 58, 74) + joint(58, 74) + seg(58, 74, 56, 88) +
-  seg(70, 60, 82, 74) + joint(82, 74) + seg(82, 74, 84, 88) +
-  seg(70, 34, 46, 30) + joint(46, 30) +       /* upper arm, out and up */
-  seg(46, 30, 44, 14) + joint(44, 14) +       /* forearm, vertical */
-  seg(70, 34, 94, 30) + joint(94, 30) +
-  seg(94, 30, 96, 14) + joint(96, 14) +
-  bar(70, 8, 48) +
-  force(122, 66, 122, 26) +
-  hot(44, 14);
-
-/* Horizontal pull: folded over the bar, pulling it to the ribs. */
-KIN.pullH =
-  ground(88) +
-  head(84, 30) +
-  seg(84, 42, 52, 56) +                       /* the back, folded */
-  joint(84, 42) + joint(52, 56) +
-  seg(52, 56, 46, 72) + joint(46, 72) + seg(46, 72, 44, 88) +
-  seg(52, 56, 62, 72) + joint(62, 72) + seg(62, 72, 66, 88) +
-  seg(84, 42, 78, 58) + joint(78, 58) +       /* arm from the shoulder */
-  seg(78, 58, 66, 52) + joint(66, 52) +       /* forearm pulled to the ribs */
-  bar(64, 48, 26) +
-  force(126, 48, 92, 48) +
-  hot(78, 58);
-
-/* Vertical pull: hanging, pulling the bar down to the chest. */
-KIN.pullV =
-  seg(26, 8, 114, 8) +                        /* the frame */
-  bar(70, 14, 44) +
-  head(70, 38) +
-  seg(70, 48, 70, 62) + joint(70, 62) +       /* torso */
-  seg(70, 62, 58, 78) + joint(58, 78) + seg(58, 78, 56, 88) +
-  seg(70, 62, 82, 78) + joint(82, 78) + seg(82, 78, 84, 88) +
-  seg(70, 46, 50, 26) + joint(50, 26) +       /* arm up and out */
-  seg(50, 26, 54, 18) + joint(54, 18) +
-  seg(70, 46, 90, 26) + joint(90, 26) +
-  seg(90, 26, 86, 18) + joint(86, 18) +
-  force(120, 22, 120, 58) +
-  hot(50, 26);
-
-/* Squat: the bar across the shoulders, the hips travelling down and back. */
-KIN.squat =
-  ground(88) +
-  head(56, 20) + seg(56, 30, 54, 54) + joint(54, 54) +
-  bar(54, 34, 46) +                           /* across the shoulders */
-  seg(54, 54, 70, 68) + joint(70, 68) +       /* thigh, down and forward */
-  seg(70, 68, 62, 86) +                       /* shin, back to the floor */
-  seg(54, 54, 62, 68) + joint(62, 68) +
-  seg(62, 68, 54, 86) +
-  arc(70, 68, 24, -2.4, -1.0) +
-  hot(70, 68) +
-  force(116, 66, 116, 30);
-
-/* Hinge: a straight back folding at the hip, the bar hanging from the hands. */
-KIN.hinge =
-  ground(88) +
-  head(92, 34) +
-  seg(92, 44, 58, 54) +                       /* a straight back */
-  joint(92, 44) + joint(58, 54) +
-  seg(58, 54, 52, 70) + joint(52, 70) + seg(52, 70, 48, 88) +
-  seg(58, 54, 68, 70) + joint(68, 70) + seg(68, 70, 74, 88) +
-  seg(92, 44, 88, 60) + joint(88, 60) +       /* both arms hanging */
-  seg(88, 60, 88, 74) +
-  bar(88, 78, 30) +
-  arc(58, 54, 20, 1.9, 3.3) +
-  hot(58, 54);
-
-/* Elbow flexion: the forearm travels up around the elbow. */
-KIN.curl =
-  ground(88) +
-  head(52, 16) + seg(52, 26, 52, 58) + joint(52, 58) +
-  seg(52, 58, 44, 72) + joint(44, 72) + seg(44, 72, 42, 88) +
-  seg(52, 58, 62, 72) + joint(62, 72) + seg(62, 72, 66, 88) +
-  seg(52, 32, 52, 54) + joint(52, 54) +       /* upper arm, at the side */
-  seg(52, 54, 74, 64) + joint(74, 64) +       /* forearm, down */
-  bar(78, 68, 26) +
-  arc(52, 54, 26, 0.35, -0.95) +
-  hot(52, 54);
-
-/* Elbow extension: the forearm travelling out. */
-KIN.extend =
-  ground(84) +
-  head(52, 16) + seg(52, 24, 52, 56) + joint(52, 56) +
-  seg(52, 56, 44, 80) + seg(52, 56, 60, 80) +
-  seg(52, 34, 52, 54) + joint(52, 54) +
-  seg(52, 54, 78, 62) + joint(78, 62) +
-  seg(78, 62, 96, 50) + joint(96, 50) +       /* forearm extended */
-  bar(96, 46, 20) +
-  arc(78, 62, 22, -0.9, 0.2) +
-  hot(78, 62);
-
-/* Plantar flexion: the heel raised, the whole body on the ball of the foot. */
-KIN.calf =
-  ground(88) +
-  head(64, 14) + seg(64, 24, 64, 56) + joint(64, 56) +
-  seg(64, 56, 62, 70) + joint(62, 70) +
-  seg(62, 70, 60, 80) + joint(60, 80) +       /* shin to the ankle */
-  seg(60, 80, 80, 84) +                       /* the foot, heel high */
-  seg(64, 56, 74, 70) + joint(74, 70) +
-  seg(74, 70, 72, 80) +
-  arc(60, 80, 18, -1.5, -0.2) +
-  hot(60, 80);
-
-/* Trunk: the plank, held. */
-KIN.core =
-  ground(84) +
-  head(28, 52) + seg(34, 54, 92, 70) + joint(92, 70) +
-  seg(32, 56, 30, 78) + joint(30, 78) +       /* the support arm */
-  seg(30, 78, 42, 86) +
-  seg(92, 70, 76, 84) +                       /* the leg */
-  seg(92, 70, 104, 80) +
-  force(62, 44, 62, 62) +
-  hot(62, 58);
-
-/* Locomotion: stride, with the direction of travel. */
-KIN.cardio =
-  ground(84, 20, 122) +
-  head(58, 26) + seg(58, 34, 54, 56) + joint(54, 56) +
-  seg(54, 56, 34, 78) + joint(34, 78) + seg(34, 78, 30, 84) +
-  seg(54, 56, 72, 72) + joint(72, 72) + seg(72, 72, 78, 84) +
-  seg(58, 36, 44, 46) + seg(58, 36, 74, 40) +
-  force(88, 46, 118, 46) +
-  hot(54, 56);
-
-function patternKinematicSvg(ex){
-  const pat = (ex && ex.pat) || 'pushH';
-  const body = KIN[pat] || KIN.pushH;
-  return '<svg viewBox="0 0 140 94" role="img" aria-label="' + esc(t('pat.' + pat)) + '">' +
-         body + '</svg>';
-}
-
 function exerciseVisualSvg(ex){
   if(!ex) return '';
-  return '<div class="ex-vis">' +
+  return '<div class="ex-vis">' + exerciseMovement(ex) +
+    '<details class="movement-anatomy"><summary>' + esc(t('exd.muscles')) + '</summary>' +
     '<div class="ex-vis-figs">' +
       '<div>' + exerciseFigureSideSvg(ex, 'front') + '<span class="dash-fig-cap">' + esc(t('body.front')) + '</span></div>' +
-      '<div>' + exerciseFigureSideSvg(ex, 'back')  + '<span class="dash-fig-cap">' + esc(t('body.back'))  + '</span></div>' +
-    '</div>' +
-    '<div class="ex-vis-kin">' +
-      '<p class="eyebrow mb-1">' + esc(t('pat.' + ex.pat)) + '</p>' +
-      patternKinematicSvg(ex) +
-      '<div class="legend mt-1" style="gap:8px">' +
-        '<div><i class="sw direct"></i>' + esc(t('lab.primary')) + '</div>' +
-        '<div><i class="sw indirect"></i>' + esc(t('vol.indirect')) + '</div>' +
-      '</div>' +
-      '<p class="hint mt-1" style="font-size:11px">' + esc(t('exd.diagramNote')) + '</p>' +
-    '</div>' +
-  '</div>';
+      '<div>' + exerciseFigureSideSvg(ex, 'back') + '<span class="dash-fig-cap">' + esc(t('body.back')) + '</span></div>' +
+    '</div><div class="movement-legend legend">' +
+      '<div><i class="sw direct"></i>' + esc(t('lab.primary')) + '</div>' +
+      '<div><i class="sw indirect"></i>' + esc(t('vol.indirect')) + '</div>' +
+    '</div><p class="hint movement-diagram-note">' + esc(t('exd.diagramNote')) + '</p></details></div>';
 }
-

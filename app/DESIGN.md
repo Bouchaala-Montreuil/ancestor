@@ -21,6 +21,122 @@ motion, and thumb reach. §8 states it precisely.
 
 ---
 
+## 0a. Wayfinding and progressive disclosure (2026-10-30)
+
+This revision supersedes the earlier four-tab and paper-without-photographs
+choices recorded below. The five primary destinations are **Today, Train,
+Progress, Library and Me**. Body and Science are grouped under Progress; the
+same labelled navigation appears on each of those three pages. Lessons and
+modules keep a visible route back to Science. Train always returns to the
+current workout or plan, including after a Library visit. Browser Back and
+Forward follow these screen changes without adding entries for ordinary edits.
+
+Today leads with the existing recommendation and its primary action; the week
+and learning sections are named disclosures. Train keeps the start and edit
+actions prominent, with guidance and other actions available on demand.
+Progress leads with its overview; analysis, the session log, records and
+optional bodyweight remain available in named folds. Library leads with search,
+shows twelve of the existing exercises and reveals the rest on request; its
+filters name the current selection. Me begins with five closed setting groups,
+not a long open form. These folds retain their open state across a screen
+re-render during the visit; no training or preference data is removed.
+
+Each primary destination uses a people-free, training-texture masthead, with a
+legibility scrim in both themes. Live workout logging stays focused rather than
+adding a hero above the logger. The service worker caches the photographs and
+the single-file build embeds them. System and in-app reduced-motion choices
+still skip the nonessential entrance animation. The new browser journey checks
+cover the routes, active-workout return, disclosure persistence, search focus,
+seven-language narrow navigation and reduced motion. Real-device and
+cross-browser usability testing is still needed.
+
+## 0b. Exercise guides — positions and control (2026-10-30)
+
+Exercise detail and the Science mechanics explorer share an explicit mapping
+for all 88 exercises. Equipment, posture and phases are selected for the actual
+exercise rather than guessed from a broad movement pattern. An unsupported
+future exercise gets its existing text cue, never an unrelated illustration.
+
+The user approved **faceless instructional mannequins** for the exercise guides;
+the cinematic hero photographs remain people-free. These original SVGs are
+schematic teaching aids, not photographs, motion capture or individualized
+advice. Each repetition has labelled start and end-of-range positions, setup and
+execution instructions, an existing exercise-specific form tip, and guidance
+for a controlled return. Holds have a single position and breathing/stop advice;
+walking and conditioning use alternating-position and rhythm guidance. Seated,
+unilateral, assisted and equipment variants are mapped separately where needed.
+
+Playback is an explicit, one-cycle action and can be paused, resumed or replayed;
+it never autoplays. Reduced motion removes playback but keeps both static
+positions and the full instructions. Diagrams are hidden from the accessibility
+tree because the adjacent text supplies the instructions; the optional anatomy
+views retain their labelled legend. Arabic reverses the visual stage order to
+match its labels. Equipment uses the theme's contrast-safe signal colour against
+both dark and paper. All seven languages, offline builds, 320–1440 px layouts
+and the shared Science entry point have automated coverage. These checks are
+headless Chromium, not a claim of physical-device or screen-reader testing.
+
+## 0. Theme and tokens — dark cinematic (2026-10-29)
+
+**Default: dark.** Near-black canvas, warm white type, one burnt-orange signal.
+**Optional: paper.** The original ivory clinic palette, selected in Profile →
+Display → *Paper theme*, stored as `display.theme` (`'dark'` | `'paper'`) and
+applied as `<html data-theme="paper">`. Both themes are tested.
+
+Components never name a colour. They name a role, and a theme is one block of
+values in `css/app.css`:
+
+| role | dark | paper | used for |
+|---|---|---|---|
+| `--paper` | `#090909` | `#F1EBDD` | the canvas |
+| `--surface` / `--recess` | `#141414` / `#1C1C1C` | `#FCF9F2` / `#E7E0CF` | elevated and secondary surfaces |
+| `--line` / `--rule-strong` | `#2B2B2B` / `#2B2B2B` | `#C8C0B2` / `#20211F` | dividers; heavy section rules |
+| `--ink` / `--ink-2` / `--ink-3` | `#F7F5F0` / `#A5A39E` / `#8F8D86` | `#20211F` / `#3F4139` / `#5B5D54` | primary, secondary, meta text |
+| `--burnt` / `--burnt-text` | `#FF7417` | `#D66A3A` / `#A8461F` | signal: active tab, progress, focus |
+| `--action` / `--on-action` | `#FF7417` / `#090909` | `#20211F` / `#F1EBDD` | primary buttons, selected chip, active set |
+| `--block` / `--on-block` | `#141414` / `#F7F5F0` | `#20211F` / `#F1EBDD` | the one solid block on a screen |
+| `--cta-bg` / `--cta-ink` | `#FF7417` / `#090909` | `#F1EBDD` / `#20211F` | the verdict's action button |
+| `--ok` `--warn` `--alert` | `#7CC47F` `#E9B44C` `#FF7A66` | `#46603F` `#8A5E12` `#963F28` | states, each with an on-colour token |
+| `--wash` / `--scrim` | `rgba(247,245,240,.06)` / `rgba(0,0,0,.62)` | `rgba(32,33,31,.05)` / `rgba(32,33,31,.5)` | hover tint; backdrops |
+
+Rules that follow from the palette, and that the tests hold:
+
+- **Orange is a signal, not a fill for everything.** It marks the primary
+  action, the selected choice, the active set, the active tab, and the session
+  progress. Data bars stay white-on-black so a chart is not a wall of orange.
+- **Muted text is measured.** `#73716D` is 4.1:1 on the canvas, so it is not used
+  for text that carries meaning. `--ink-3` (`#8F8D86`, 6.0:1) is.
+- **Every state label has its own on-colour** (`--on-ok`, `--on-warn`,
+  `--on-alert`). A light word on a light state was the first contrast failure the
+  dark palette produced; the toast and the strip now carry their own ink.
+- **Type.** Primary actions are Barlow Condensed 17 px bold (was 11 px tracked
+  monospace). Tab labels use 11–12 px condensed display. Monospace stays for
+  units, identifiers and figures.
+- **Hero imagery is abstract and people-free.** Five training textures sit behind
+  the primary mastheads and the Body masthead. They are inlined as data URIs in
+  the single file and cached offline. Paper retains the dark, legible band; the
+  paper palette continues below it. The anatomy plate remains the app's own
+  geometry.
+- **Measured contrast (WCAG 2.x), dark canvas `#090909`, surface `#141414`:**
+  `--ink` 18.3:1; `--ink-2` 7.9:1; `--ink-3` 6.0:1; `--action` 7.4:1; `--on-action`
+  on `--action` 7.4:1; `--ok` 9.5:1; `--warn` 10.5:1; `--alert` 7.8:1. The brief's
+  muted `#73716D` is 4.1:1, so it is decorative only.
+- **One highlighted series.** Progress's volume-by-muscle chart draws every bar in
+  `--ink-3`, and only the largest value in `--action`. The highlight is the data's
+  own maximum, not a chosen series. Ties and zero rows are not highlighted.
+- **Pickers are bottom sheets, 44 px cells.** Rest durations (60/90/120/180 s) and
+  rep counts (1–30) open the existing sheet. The selected value is shown by fill
+  and by `aria-pressed`, not colour alone.
+- **Readiness ring.** On Today, the existing rounded readiness percentage is also
+  drawn as a static arc. It is decorative (`aria-hidden`); the figure is the value.
+- **The browser colour follows the theme.** `theme-color`, the manifest's
+  `background_color` and `theme_color` are `#090909` in the dark default.
+
+Tests: `tests/design.js` groups 1–2 hold the paper palette, 2b the dark default,
+2c the preference and the browser colour, 2e the mastheads, 2f the availability
+sliders, 2g the readiness ring, 2h the highlight and pickers, and the wash-contrast
+group runs both themes. `tools/pwa_audit.js` checks the manifest against the palette.
+
 ## 1. What the audit found
 
 Nine surfaces were crawled with a seeded profile (onboarding complete, six
@@ -171,7 +287,8 @@ closed**:
 Nothing was removed to make the page short — that is the difference between this
 and the atlas, which really had four controls per exercise doing one job. Here
 every control still exists; the page simply stops answering questions nobody
-asked. Programme opens, because a programme is the reason the screen exists.
+asked. In the 2026-10-30 revision all five groups start closed; the summary
+names what each contains and preserves its open state while settings change.
 
 The same pass fixed a structural fault that ran through five screens: every page
 title was an `h2`, so each screen's outline began at level 2 and then jumped to
@@ -492,8 +609,9 @@ exists for stays reachable**:
 Measured after: Log button y 377–413, tab bar top 427 (off screen), the field
 visible, the button still the top element at its own centre
 (`elementFromPoint` returns `logbtn_0_0`), and the bar back at 355 the moment
-focus is released. With a rest timer running the action row sits at 368–421 and
-the strip at 272–356: no overlap.
+focus is released. Those measurements predate the timer-continuity pass: it found
+that an exercise block's clipping could prevent the action from sticking while a
+timer was open. The current measured-height solution is described in §11.
 
 Guarded by five real-browser checks (group 3b in `tests/browser.js`), five
 behavioural checks in `tests/ui.js` group 26, and three static assertions in
@@ -627,9 +745,9 @@ What a page can honestly do about that, in order of what it can promise:
 | a notification when the tab is closed | **no** |
 | waking the phone | **no**, and nothing claims to |
 
-So: an **opt-in switch in Profile** (`restNotify`, off by default), permission
-requested from that switch and nowhere else — never on boot — and
-`notifyRestDone()` posting through the service worker **only** when
+So: an **opt-in switch in Me and in the timer's information sheet** (`restNotify`,
+off by default), permission requested only when the user enables it — never on
+boot — and `notifyRestDone()` posting through the service worker **only** when
 `document.hidden && Notification.permission === 'granted'`. With the screen on,
 the toast is enough and no notification is posted; with the tab suspended,
 nothing is claimed. The hint under the switch says exactly that in all seven
@@ -989,10 +1107,11 @@ number from an earlier state of the product, and four of them were wrong.
 - **Discoverability was not tested.** Collapsing a settings page is a bet that
   the summary line is enough to make someone open it. Nobody has watched a real
   user look for "units".
-- **The rest timer stops when the device sleeps.** It is computed from an
-  absolute end time, so it is correct the moment the tab resumes — but nothing
-  fires while the screen is off, and there is no OS notification. "Survives a
-  locked screen" means the arithmetic survives, not that it can interrupt you.
+- **A suspended or closed page cannot guarantee a rest alert.** An opted-in
+  background page can post a system notification when its timer fires, but a
+  sleeping browser can delay it and a closed page cannot fire it. On return the
+  running countdown is reconciled against its saved deadline; this is not a
+  promise that the phone will wake or interrupt the user.
 - ~~**The atlas and the profile were measured, not seen.**~~ **Seen since.** Both
   were photographed at 320–1440 px in all seven languages in the browser passes
   (§3.23, §3.24), and the atlas grid was the thing the photographs broke.
@@ -1007,9 +1126,9 @@ number from an earlier state of the product, and four of them were wrong.
   already lost the argument with the code.
 - **Offline persistence is now verified for real** (service worker populated,
   network severed, page reloaded: the app boots with all 218 muscles), and the
-  shipped single-file bundle renders offline too. The rest timer and the print
-  layout were still not re-verified in this pass; their suites are green, which
-  is not the same as inspected.
+  shipped single-file bundle renders offline too. The rest timer was later
+  inspected and exercised in Chromium (§11); that remains different from a
+  physical-device review.
 
 ---
 
@@ -1024,3 +1143,76 @@ number from an earlier state of the product, and four of them were wrong.
    two stacked anatomy figures and no visible way out. It is now a bottom sheet
    with a sticky title row, a paired figure block and a Close control in reach.
 4. **The plan screen** — the only surface never audited in this phase.
+
+---
+
+## 10. Active workout: protect the work in hand
+
+A real-browser walk found that **Skip set** could skip an already logged set,
+that a second start from the plan could overwrite the active draft, and that a
+substitution could replace entered work. A refused final-log write also cleared
+the draft while displaying a completion message. These were data-loss paths,
+not new training features.
+
+- The plan preview now offers **Resume** while a workout is active. A planned or
+  custom start also checks the existing draft at the handler, and the two
+  workout-state tabs correctly announce which is selected. Library remains a
+  primary destination rather than a clipped duplicate tab.
+- **Skip next set** selects an unfinished set, not a committed one. Undo keeps
+  its entered state. Removing entered or logged values and discarding a workout
+  say what will be deleted before asking for confirmation.
+- Substitution keeps entered sets and notes attached to their original exercise;
+  untouched sets are skipped there and provisioned for the substitute. Optional
+  RIR and explicit warm-up or side choices count as user input, but do not turn
+  a prefilled target into a performed set. If no untouched sets remain, the
+  substitute gets one new set.
+- A finished log can only include complete performed sets and notes attached to
+  an exercise with such a set. If finishing would omit entered incomplete or
+  skipped work, or a note without a loggable set, a confirmation explains this.
+  Cancel keeps the draft available to fix; continuing is an explicit choice.
+- A refused final write leaves the workout open, retains the stored draft, rolls
+  back the unsaved in-memory log entry and shows a retry rather than claiming
+  success. Draft-write failures have their own persistent warning and retry.
+  The ordinary export contains the log, **not** an active workout; the warning
+  says this. If the latest draft write failed, its previous stored copy can be
+  stale, so the tab needs to stay open. A saved session with a stale leftover
+  draft is reconciled on the next boot rather than reopened as a duplicate.
+- Exercise and set disclosures remember the actual objects, so repeated
+  movements and inserted substitutes do not share an open/closed state.
+
+`tests/logic.js` covers the data paths; `tests/workout_safety.js` walks them in
+Chromium, including simulated storage refusal, reload, seven languages at
+320 px, both themes and reduced motion. This is not a physical-device, Safari,
+Firefox or assistive-technology test.
+
+---
+
+## 11. Rest timer: preserve intent through interruptions
+
+A Chromium walk found three failures in a live workout: adding 15 seconds after
+rest had been paused for a minute could *shorten* it; resuming the workout also
+resumed a rest the user had paused separately; and refreshing restored the
+workout but not its rest. The compact strip also wrapped controls unevenly in
+translated languages and could cover a toast or the set action.
+
+The active draft now carries a validated timer snapshot. A running rest uses its
+original absolute deadline; a paused rest stores its frozen remainder. Only
+state changes write the snapshot, using the existing draft warning and retry.
+An expired running rest is completed when the page next runs, not restarted.
+Finishing, discarding or closing the timer removes its snapshot. Resuming a
+workout resumes a rest only if the workout paused it; manually paused rests stay
+paused. Reset returns to the programmed duration without changing pause state.
+
+The strip has a visible progress track, one row of named 44 px controls, and a
+contextual alert-information sheet. Its actual height reserves room for content,
+toasts and the focused set action. On a phone-sized typing viewport the strip
+moves to the bottom as the navigation steps aside, and exercise blocks no longer
+create a false sticky scrollport. Timer controls retain keyboard focus on state
+changes; closing or expiry returns it to the workout when appropriate.
+
+`tests/rest_timer.js` covers these paths, simulated draft-write refusal and
+notification permission, seven languages and RTL at 320 px, both themes, enlarged
+text, reduced motion, keyboard-height geometry, and 360–1440 px layouts in
+headless Chromium. Notification delivery still depends on the page actually
+running (§3.20): neither a suspended nor a closed tab is a reliable alarm.
+These checks are not physical-device, Safari, Firefox or screen-reader testing.

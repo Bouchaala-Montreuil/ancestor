@@ -26,7 +26,12 @@ FONTS = REPO / 'app' / 'fonts'
 def main():
     tpl = (ROOT / 'template.html').read_text()
     mark = fig('mark')
+    bundle = REPO / 'app' / 'release' / 'ancestor.html'
+    if not bundle.exists():
+        sys.exit('build the app release before building the site')
+    bundle_mb = '%.1f' % (bundle.stat().st_size / (1024 * 1024))
     subs = {
+        '@BUNDLE_MB@': bundle_mb,
         '@FONT500@': b64(FONTS / 'barlow-condensed-500.woff2'),
         '@FONT700@': b64(FONTS / 'barlow-condensed-700.woff2'),
         '@MARK@': mark,
@@ -61,7 +66,7 @@ def main():
         sys.exit('external reference: ' + ', '.join(net[:3]))
 
     kb = len(out.encode()) / 1024
-    print('  wrote site/index.html  %.1f KB  (%d figures, 2 fonts inlined)' % (kb, len(set(subs.values())) - 2))
+    print('  wrote site/index.html  %.1f KB  (%d figures, 2 fonts inlined)' % (kb, len(set(subs.values())) - 3))
 
 if __name__ == '__main__':
     main()

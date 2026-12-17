@@ -206,8 +206,15 @@ def main():
     print('\n8. The numbers on the page are the numbers in the code')
     app = (ROOT.parent / 'app')
     ex = (app / 'js/data/exercises.js').read_text()
-    n_ex = len(re.findall(r"\{id:'", ex))
-    chk('68 exercises', n_ex == 68, str(n_ex))
+    accessible = (app / 'js/data/ex_meta.js').read_text().split('const EX_ACCESSIBLE = [', 1)[1].split('\n];', 1)[0]
+    base_ids = re.findall(r"\{id:'([^']+)'", ex)
+    accessible_ids = re.findall(r"\{id:'([^']+)'", accessible)
+    all_ids = base_ids + accessible_ids
+    chk('88 distinct catalogue exercises including accessible additions',
+        len(base_ids) == 68 and len(accessible_ids) == 20 and len(set(all_ids)) == 88,
+        '%d base + %d additions' % (len(base_ids), len(accessible_ids)))
+    chk('the advertised exercise count matches the complete catalogue',
+        '<span><b>%d</b> exercises</span>' % len(all_ids) in PAGE.read_text())
 
     les = (app / 'js/data/lessons.js').read_text()
     body = les[les.index('const LESSONS = ['):]
@@ -227,7 +234,9 @@ def main():
 
     rel = app / 'release/ancestor.html'
     size_mb = rel.stat().st_size / (1024 * 1024) if rel.exists() else 0
-    chk('the single file is about 2.5 MB', 2.3 <= size_mb <= 2.7, '%.2f MB' % size_mb)
+    chk('the single file is about 3.0 MB and stays under 3 MB', 2.9 <= size_mb <= 3.0, '%.2f MB' % size_mb)
+    chk('the advertised size matches the file to one decimal place',
+        PAGE.read_text().count('%.1f MB' % size_mb) >= 2, '%.1f MB' % size_mb)
     chk('the single file asks for nothing',
         not re.search(r'(?:src|href)\s*=\s*["\']https?:', rel.read_text())
         if rel.exists() else False)

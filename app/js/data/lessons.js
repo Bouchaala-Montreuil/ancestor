@@ -1,9 +1,9 @@
 /* ============================================================================
    ANCESTOR — Science Hub lesson content
 
-   Scope note: lesson TITLES, SUMMARIES and TAKEAWAYS are localised.
-   Section bodies are currently English only; `langs` declares this and the UI
-   states it rather than silently showing English under another language name.
+   Lesson headings and bodies have dictionary entries in all seven shipped
+   languages. `langs` declares availability; the UI warns if a future lesson
+   does not have the active language. Presence is not expert translation review.
 
    Every scientific claim in a lesson is linked to an evidence record by id.
    Model simplifications are labelled, and no lesson claims to measure a user's
@@ -35,7 +35,7 @@ const LESSONS = [
     {h:'sec.muscle-growth.5.h', b:'sec.muscle-growth.5.b'}
   ],
   takeaways:['takeaway.mg.1','takeaway.mg.2','takeaway.mg.3'],
-  evidence:['damas-2016-hypertrophy','wackerhage-2019-stimuli','schoenfeld-2016-volume'],
+  evidence:['damas-2018-hypertrophy','wackerhage-2019-stimuli','schoenfeld-2016-volume'],
   myths:[
     {claim:'myth.mg.pump', verdict:'myth.mg.pump.v', why:'myth.mg.pump.why'},
     {claim:'myth.mg.damage', verdict:'myth.mg.damage.v', why:'myth.mg.damage.why'}

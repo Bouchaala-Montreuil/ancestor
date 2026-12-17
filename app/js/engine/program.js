@@ -154,21 +154,21 @@ function emphasisSummary(plan, profile){
 }
 
 /* ---------- candidate pool ---------- */
+/* One source of truth for every automatic candidate AND a readable account
+   of why a deliberately browsed exercise is outside the current choices. */
+function exerciseFilterReasons(ex, profile){
+  if(!ex) return [];
+  const p = profile || {};
+  const eq = EQUIP_SETS[p.equipment] || equipmentFor(p);
+  const envEq = (p.environment && p.environment !== 'gym') ? equipmentFor(p) : null;
+  const reasons = [];
+  if(eq.indexOf(ex.equip) < 0 || (envEq && envEq.indexOf(ex.equip) < 0)) reasons.push('exercise.filterEquipment');
+  if((ex.avoid || []).some(tag => (p.limits || []).indexOf(tag) >= 0)) reasons.push('exercise.filterLimit');
+  if(p.exercises && p.exercises[ex.id] === false) reasons.push('exercise.filterExcluded');
+  return reasons.concat(exclusionReasons(ex, p));
+}
 function allowedExercises(profile){
-  // `equipment` (v1) still governs; `environment` (v2) narrows it further.
-  const eq = EQUIP_SETS[profile.equipment] || equipmentFor(profile);
-  const envEq = (profile.environment && profile.environment !== 'gym')
-    ? equipmentFor(profile) : null;
-  const limits = profile.limits || [];
-  const chosen = profile.exercises;
-  return EX.filter(ex => {
-    if(eq.indexOf(ex.equip) < 0) return false;
-    if(envEq && envEq.indexOf(ex.equip) < 0) return false;
-    for(let i=0;i<ex.avoid.length;i++) if(limits.indexOf(ex.avoid[i]) >= 0) return false;
-    if(chosen && chosen[ex.id] === false) return false;    // user said "not this one"
-    if(!exerciseAllowed(ex, profile)) return false;        // accessibility context
-    return true;
-  });
+  return EX.filter(ex => exerciseFilterReasons(ex, profile).length === 0);
 }
 
 /* Scoring bonus so the pool favours exercises matching the user's stated
@@ -377,36 +377,40 @@ function nextSession(state, now){
   const plan = state.plan;
   if(!plan || !plan.sessions || !plan.sessions.length) return null;
   const rec = allRecovery(state, now);
-  const lastBySession = {};
-  state.sessions.forEach(s => { if(s.planId) lastBySession[s.planId] = Math.max(lastBySession[s.planId]||0, s.date); });
+  const lastBySession = Object.create(null);
+  state.sessions.forEach(s => {
+    const date = s && num(s.date);
+    if(s && s.planId && date !== null && date > 0 && date <= now && intelligenceRecordedSession(s))
+      lastBySession[s.planId] = Math.max(lastBySession[s.planId]||0, date);
+  });
 
   let best = null;
   plan.sessions.forEach(s => {
-    let worst = 1, limiting = null;
-    sessionInvolvedMuscles(s).forEach(m => { if(rec[m] && rec[m].ratio < worst){ worst = rec[m].ratio; limiting = m; } });
+    let worst = 1, limiting = null, soreness = 0;
+    sessionInvolvedMuscles(s).forEach(m => {
+      if(rec[m] && rec[m].ratio < worst){ worst = rec[m].ratio; limiting = m; }
+      const report = typeof latestLocalSoreness === 'function' ? latestLocalSoreness(state,m,now) : null;
+      if(report && report.level >= 2) soreness = Math.max(soreness,report.level);
+    });
     const lastDone = lastBySession[s.id] || 0;
-    // prefer recovered, and among those the one not done most recently
+    // Local soreness is a separate caution category, not a readiness score.
+    // Within the same category preserve the existing recovered/recency order.
     const score = worst*1000 - (lastDone ? 1/Math.max(1,(now-lastDone)/86400000) : 0);
-    if(!best || score > best.score) best = { session: s, score: score, ratio: worst, limiting: limiting };
+    if(!best || soreness < best.soreness || (soreness === best.soreness && score > best.score))
+      best = { session: s, score: score, ratio: worst, limiting: limiting, soreness: soreness };
   });
   return best;
 }
 
-/* Substitution preserving movement pattern and target muscles. */
+/* Authored alternatives followed by same-pattern candidates, all filtered. */
 function substitutesFor(profile, exId){
-  const eq = EQUIP_SETS[profile.equipment] || EQUIP_SETS.gym;
-  const limits = profile.limits || [];
   const ex = EX_BY_ID[exId]; if(!ex) return [];
+  const allowed = new Set(allowedExercises(profile || {}).map(e => e.id));
   const ids = [exId].concat(ex.subs || []);
-  // also anything sharing the same pattern
+  // Keep the authored ordering, then related movement patterns, but apply the
+  // exact same preferences as plan generation to both groups.
   EX.forEach(e => { if(e.pat === ex.pat && ids.indexOf(e.id) < 0) ids.push(e.id); });
-  return ids.filter(id => {
-    if(id === exId) return false;
-    const e = EX_BY_ID[id]; if(!e) return false;
-    if(eq.indexOf(e.equip) < 0) return false;
-    for(let i=0;i<e.avoid.length;i++) if(limits.indexOf(e.avoid[i]) >= 0) return false;
-    return true;
-  }).map(id => EX_BY_ID[id]);
+  return ids.filter(id => id !== exId && allowed.has(id)).map(id => EX_BY_ID[id]);
 }
 
 /* A set of 10 reps takes roughly 8 seconds a rep; a hold takes its own
@@ -414,25 +418,40 @@ function substitutesFor(profile, exId){
    eight is what produced a "17 minute" plank session. */
 function setSecondsEstimate(e){
   const ex = EX_BY_ID[e.id];
-  const range = exTargetRange(ex);
+  const range = exTargetRange(ex, e);
   if(range.unit === 'time')     return range.hi;
   if(range.unit === 'distance') return Math.round(range.hi / 1.2);
   return range.hi * 8;
 }
+/* Unknown or malformed imported plan rows must be reviewed rather than
+   silently omitted, expanded into huge loops, or started with invented targets. */
+function validPlanExercise(e){
+  return !!(e && typeof e.id === 'string' && Object.prototype.hasOwnProperty.call(EX_BY_ID,e.id) && Number.isInteger(e.sets) &&
+    e.sets >= 1 && e.sets <= 100 && Array.isArray(e.reps) && e.reps.length >= 2 &&
+    Number.isFinite(e.reps[0]) && Number.isFinite(e.reps[1]) && e.reps[0] > 0 &&
+    e.reps[1] >= e.reps[0] && e.reps[1] <= 1000000 &&
+    Number.isFinite(e.rir) && e.rir >= 0 && e.rir <= 10);
+}
+function validPlanSession(session){
+  return !!(session && Array.isArray(session.exercises) && session.exercises.length &&
+    session.exercises.every(e=>validPlanExercise(e)));
+}
 function estimatedMinutes(session, restSec){
   if(!session) return 0;
+  if(!validPlanSession(session)) return null;
+  const rest = Number.isFinite(restSec) && restSec >= 0 ? restSec : 120;
   let sec = 0;
   session.exercises.forEach(e => {
     const per = setSecondsEstimate(e);
     if(exTargetRange(EX_BY_ID[e.id]).unit === 'time') sec += 30;   // brief setup
     else sec += 2*45;                                              // two warm-up sets
-    for(let i=0;i<e.sets;i++) sec += per + restSec;
+    sec += e.sets * (per + rest);
   });
   return Math.round(sec/60);
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { buildPlan, nextSession, substitutesFor, allowedExercises, setsFor, estimatedMinutes, STYLE, SPLITS,
+  module.exports = { buildPlan, nextSession, substitutesFor, allowedExercises, exerciseFilterReasons, setsFor, estimatedMinutes, validPlanExercise, validPlanSession, STYLE, SPLITS,
                      setSecondsEstimate, volumePartiallyUnknown };
 }
 
@@ -467,32 +486,40 @@ function volumeBandFor(sets){
 }
 
 /* Weighted per-muscle accounting over a window. `from` is a timestamp. */
-function muscleVolume(state, from){
+function muscleVolume(state, from, until){
+  const at = Number.isFinite(until) ? until : Date.now();
   const out = {};
   MUSCLES.forEach(m => {
     out[m] = { sets:0, directSets:0, indirectSets:0,
                load:0, directLoad:0, indirectLoad:0,
                counted:0, uncounted:0 };
   });
-  (state.sessions || []).forEach(sess => {
-    if(from && sess.date < from) return;
-    (sess.exercises || []).forEach(e => {
-      const ex = EX_BY_ID[e.id];
+  (Array.isArray(state.sessions) ? state.sessions : []).forEach(sess => {
+    const date = sess && num(sess.date);
+    if(date === null || date <= 0 || date > at || (from && date < from)) return;
+    (Array.isArray(sess.exercises) ? sess.exercises : []).forEach(e => {
+      const ex = e && typeof e.id==='string' && Object.prototype.hasOwnProperty.call(EX_BY_ID,e.id) ? EX_BY_ID[e.id] : null;
       if(!ex) return;
-      const sets = (e.sets || []).filter(x => x && !x.skipped);
+      const sets = workingSets(Array.isArray(e.sets) ? e.sets : []).filter(x=>isSetComplete(x,ex));
       if(!sets.length) return;
       /* Load volume only exists when the exercise is actually loaded with a
          known weight. A plank contributes sets and no load volume; pretending
          it contributes zero kilograms makes a bodyweight block look empty. */
-      const vol = setsVolume(sets, ex, state.profile);
-      const n   = sets.length;
-      const primary = ex.m[0][0];
+      let vol = 0, known = 0, unknown = 0;
+      sets.forEach(set=>{
+        const uncertain=exerciseUsesRecordedLoad(ex,[set]) &&
+          !sessionLoadMatches(sess,state.profile && state.profile.unit,true);
+        const v = uncertain ? null : setsVolume([set], ex, state.profile);
+        if(v === null) unknown++; else { known++; vol += v; }
+      });
+      const n = sets.length, primary = ex.m[0][0];
       ex.m.forEach(([m,w]) => {
         if(!out[m]) return;
-        const ds = n * w, dl = (vol === null ? 0 : vol * w);
+        const ds = n * w, dl = vol * w;
         out[m].sets += ds;
         out[m].load += dl;
-        if(vol === null) out[m].uncounted += ds; else out[m].counted += ds;
+        /* A partially known exercise row must not make its unknown sets known. */
+        out[m].counted += known * w; out[m].uncounted += unknown * w;
         if(m === primary){ out[m].directSets += ds; out[m].directLoad += dl; }
         else            { out[m].indirectSets += ds; out[m].indirectLoad += dl; }
       });
@@ -504,14 +531,14 @@ function muscleVolume(state, from){
 /* True when some of the recorded work has no meaningful load volume, so the
    interface can say so instead of printing a smaller number as if it were
    the whole picture. */
-function volumePartiallyUnknown(state, from){
-  const mv = muscleVolume(state, from);
+function volumePartiallyUnknown(state, from, until){
+  const mv = muscleVolume(state, from, until);
   return MUSCLES.some(m => mv[m].uncounted > 0);
 }
 
 /* Backwards-compatible flat totals (used by older callers and tests). */
-function volumeByMuscle(state, from){
-  const mv = muscleVolume(state, from);
+function volumeByMuscle(state, from, until){
+  const mv = muscleVolume(state, from, until);
   const out = {};
   Object.keys(mv).forEach(m => out[m] = mv[m].load);
   return out;
@@ -519,8 +546,8 @@ function volumeByMuscle(state, from){
 
 /* Per-muscle review rows: counts, split, band and whether anything is worth
    a second look. Never stated as a judgement about the user's body. */
-function volumeReview(state, from){
-  const mv = muscleVolume(state, from);
+function volumeReview(state, from, until){
+  const mv = muscleVolume(state, from, until);
   return MUSCLES.map(m => {
     const v = mv[m];
     const band = volumeBandFor(v.sets);

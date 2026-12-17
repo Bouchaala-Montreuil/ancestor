@@ -17,6 +17,8 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
+const zlib = require('zlib');
 const puppeteer = require('puppeteer');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -49,6 +51,7 @@ const MIME = {
   '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.glb': 'model/gltf-binary',
   '.png': 'image/png',
+  '.jpg': 'image/jpeg',
   '.svg': 'image/svg+xml'
 };
 
@@ -116,6 +119,11 @@ function startServer(){
     {
       await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 2 });
       await page.reload({ waitUntil: 'networkidle0' });
+      /* The boot veil intentionally remains up while the mark draws. Do not
+         click through it: wait until a user can actually reach the question. */
+      await page.waitForFunction(() => !document.getElementById('appBoot'), { timeout: 10000 });
+      chk('the boot veil leaves the language choices reachable',
+          await page.$('#appBoot') === null);
 
       const rows = await page.$$eval('.lang-row', els => els.map(e => ({
         lang: e.getAttribute('lang'), dir: e.querySelector('.lang-nm').getAttribute('dir'),
@@ -305,6 +313,46 @@ function startServer(){
     chk('WebGL framebuffer draws real non-empty anatomy pixels',
         frontPx && frontPx.nonEmpty > 400, JSON.stringify(frontPx));
     if(SHOT_DIR) await shot(page, '04_anatomy_3d_front.png');
+
+    /* Exercise the visible, delegated controls. Calling labSetView() directly
+       does not prove that the toolbar has an action handler or valid arguments. */
+    const toolbar = await page.evaluate(() => ({
+      wired: ['labSetView','labResetView','labZoom','labToggleIsolate','labToggleContext'].every(n => typeof ACTS[n] === 'function'),
+      momentary: ['labFront','labBack','labZoomIn','labZoomOut'].every(id => !document.getElementById(id).hasAttribute('aria-pressed')),
+      back: document.getElementById('labBack').dataset.a1,
+      zoom: Number(document.getElementById('labZoomIn').dataset.a1)
+    }));
+    chk('3D toolbar actions are registered with valid semantics and typed arguments',
+        toolbar.wired && toolbar.momentary && toolbar.back === 'back' && toolbar.zoom === .82, JSON.stringify(toolbar));
+    /* Reset defines the canonical camera position; the initial load has a
+       slightly different elevation and must not be used as a pixel oracle. */
+    await page.click('#labReset');
+    const resetReference = await page.evaluate(() => labSamplePixels());
+    await page.click('#labBack');
+    const backButtonPx = await page.evaluate(() => labSamplePixels());
+    chk('clicking the actual Back button rotates the 3D model', backButtonPx.hash !== resetReference.hash);
+    await page.click('#labFront');
+    const frontButtonPx = await page.evaluate(() => labSamplePixels());
+    chk('clicking the actual Front button returns the model to its front', frontButtonPx.hash === resetReference.hash);
+    await page.click('#labZoomIn');
+    const zoomInPx = await page.evaluate(() => labSamplePixels());
+    await page.click('#labZoomOut');
+    const zoomOutPx = await page.evaluate(() => labSamplePixels());
+    chk('both zoom buttons change the rendered view', zoomInPx.hash !== frontButtonPx.hash && zoomOutPx.hash !== zoomInPx.hash);
+    await page.click('#labIso');
+    const isoButton = await page.evaluate(() => ({on:LAB.isIsolated(), pressed:document.getElementById('labIso').getAttribute('aria-pressed')}));
+    chk('the isolate button changes the model and announces its state', isoButton.on && isoButton.pressed === 'true');
+    await page.click('#labBone');
+    await page.click('#labShell');
+    const contextButtons = await page.evaluate(() => ({bone:LAB.contextVisible('bone'),shell:LAB.contextVisible('shell'),
+      bonePressed:document.getElementById('labBone').getAttribute('aria-pressed'),shellPressed:document.getElementById('labShell').getAttribute('aria-pressed')}));
+    chk('skeleton and fascia buttons change the model and announce their states',
+        !contextButtons.bone && contextButtons.shell && contextButtons.bonePressed === 'false' && contextButtons.shellPressed === 'true', JSON.stringify(contextButtons));
+    await page.click('#labBone'); await page.click('#labShell');
+    await page.click('#labReset');
+    const resetButton = await page.evaluate(() => ({isolated:LAB.isIsolated(),pressed:document.getElementById('labIso').getAttribute('aria-pressed'),px:labSamplePixels()}));
+    chk('the actual Reset button clears isolation and restores the front view',
+        !resetButton.isolated && resetButton.pressed === 'false' && resetButton.px.hash === resetReference.hash, JSON.stringify(resetButton));
 
     /* Switch to back view and verify canvas survives render() AND pixels change */
     const backPx = await page.evaluate(() => {
@@ -530,9 +578,8 @@ function startServer(){
         /* an earlier group left a session running, and the "plan" subtab of a
            running session is the live view — clear it first */
         await page.evaluate(() => {
-          /* discardSession asks for confirmation; a modal blocks CDP */
-          try { window.confirm = () => true; } catch(e){}
-          if(typeof ACTIVE !== 'undefined' && ACTIVE){ discardSession(); }
+          /* The discard requires the same explicit in-page review as the UI. */
+          if(typeof ACTIVE !== 'undefined' && ACTIVE){ discardSession(); confirmActionReview(); }
           go('session'); setSessionSub('plan');
         });
         await new Promise(r => setTimeout(r, 300));
@@ -726,28 +773,50 @@ function startServer(){
           grew.slice(0, 4).join('; ') || '4 surfaces × 2 languages × 2 widths, all clean');
     }
 
-    /* The verdict card's figure and its caption, at the narrowest phone, in every
-       language: the caption used to break mid-word ("VERFÜGBAR / KEIT"). */
+    /* The known score caption must stay on one line at 320 px, including long
+       German/Dutch words. The honest unknown state is a longer sentence: it
+       may wrap between words but must not clip, overflow, or imply a score. */
     {
-      const wrapped = [];
+      const wrapped = [], missing = [];
       await page.setViewport({ width: 320, height: 780, deviceScaleFactor: 1 });
+      await page.evaluate(() => {
+        const s=getState();window.__captionState={plan:s.plan,sessions:s.sessions,sleep:s.sleep,
+          feelings:s.feelings,shifts:s.shifts,shiftType:s.profile.shiftType,baseline:s.profile.sleepBaselineEnabled};
+        s.plan={restSec:120,sessions:[{id:'A',name:'Upper',focus:['chest'],
+          exercises:[{id:'bb-bench',sets:3,reps:[6,10],rir:2}]}]};
+        s.sleep=[];s.feelings=[];s.shifts=[];s.profile.shiftType='none';s.profile.sleepBaselineEnabled=false;
+      });
       for(const lang of ['en', 'fr', 'es', 'de', 'it', 'nl', 'ar']){
-        await page.evaluate(l => { closeSheet(); switchLang(l); go('home'); }, lang);
-        await new Promise(r => setTimeout(r, 120));
-        const res = await page.evaluate(() => {
-          const cap = document.querySelector('.decision .readiness .cap');
-          if(!cap) return null;
-          const cs = getComputedStyle(cap);
-          const oneLine = Math.round(cap.getBoundingClientRect().height) <=
-                          Math.ceil(parseFloat(cs.lineHeight)) + 1;
-          return { oneLine, text: cap.textContent.trim(),
-                   over: document.documentElement.scrollWidth - window.innerWidth };
-        });
-        if(!res || !res.oneLine || res.over > 0) wrapped.push(lang + ':' + JSON.stringify(res));
+        for(const known of [true,false]){
+          await page.evaluate(({lang,known}) => {
+            const s=getState();s.sessions=known?[{id:'caption-history',date:Date.now()-30*86400000,
+              exercises:[{id:'bb-bench',sets:[{w:50,r:8}]}]}]:[];
+            closeSheet();switchLang(lang);go('home');
+          },{lang,known});
+          await new Promise(r => setTimeout(r, 120));
+          const res = await page.evaluate(() => {
+            const meter=document.querySelector('.decision .readiness'), cap=meter && meter.querySelector('.cap');
+            if(!cap) return null;
+            const cs=getComputedStyle(cap), text=cap.textContent.trim(), node=cap.firstChild;
+            const breaks=[];if(node && node.nodeType===Node.TEXT_NODE){
+              for(const m of text.matchAll(/\S+/g)){const r=document.createRange();r.setStart(node,m.index);r.setEnd(node,m.index+m[0].length);
+                if(r.getClientRects().length>1)breaks.push(m[0]);}
+            }
+            return {oneLine:Math.round(cap.getBoundingClientRect().height)<=Math.ceil(parseFloat(cs.lineHeight))+1,
+              text, breaks, unknown:meter.classList.contains('is-unknown'),bar:!!meter.querySelector('.bar'),
+              clipped:cap.scrollWidth>cap.clientWidth+1,over:document.documentElement.scrollWidth-window.innerWidth};
+          });
+          if(known && (!res || !res.oneLine || res.unknown || res.over>0))wrapped.push(lang+':'+JSON.stringify(res));
+          if(!known && (!res || !res.unknown || res.bar || res.clipped || res.breaks.length || res.over>0))missing.push(lang+':'+JSON.stringify(res));
+        }
       }
-      chk('the readiness caption stays on one line at 320 px in all seven languages',
+      chk('the known readiness caption stays on one line at 320 px in all seven languages',
           wrapped.length === 0, wrapped.join('; ') || '7/7');
-      await page.evaluate(() => switchLang('en'));
+      chk('the unknown readiness caption wraps without clipping, broken words or a zero bar',
+          missing.length === 0, missing.join('; ') || '7/7');
+      await page.evaluate(() => {const s=getState(),x=window.__captionState;
+        Object.assign(s,{plan:x.plan,sessions:x.sessions,sleep:x.sleep,feelings:x.feelings,shifts:x.shifts});
+        s.profile.shiftType=x.shiftType;s.profile.sleepBaselineEnabled=x.baseline;switchLang('en');});
     }
 
     /* The paper, measured as paper. This is the only place the sheet is ever
@@ -1025,6 +1094,18 @@ function startServer(){
 
     await page.setOfflineMode(true);
     await page.reload({ waitUntil: 'domcontentloaded' });
+    const offlineBands = await page.evaluate(async () => {
+      const names = ['today','body','train','progress','library'];
+      return Promise.all(names.map(async name => {
+        try{
+          const res = await fetch('img/hero-' + name + '.jpg');
+          const blob = await res.blob();
+          return { name, ok:res.ok && blob.type === 'image/jpeg' && blob.size > 1000 };
+        }catch(e){ return { name, ok:false }; }
+      }));
+    });
+    chk('all five cinematic images are available offline',
+        offlineBands.every(img => img.ok), JSON.stringify(offlineBands));
     await page.evaluate(() => go('body'));
     await page.waitForFunction(() => typeof labIsLoaded === 'function' && labIsLoaded() === true, { timeout: 15000 });
     const offlineState = await page.evaluate(() => ({
@@ -1233,15 +1314,19 @@ function startServer(){
     const bPolicy = (/Content-Security-Policy" content="([^"]+)"/.exec(bundled) || [,''])[1];
     const bScript = (bPolicy.split(';').map(s => s.trim())
       .filter(s => s.indexOf('script-src') === 0)[0] || '');
-    const blocks = (bundled.match(/<script>/g) || []).length;
-    const hashes = (bScript.match(/'sha256-/g) || []).length;
-    /* Every inlined block, plus the three.js runtime — which is not a block in
-       the file at all: it ships gzipped and the Lab builds a script element from
-       it when it opens, so its hash has to be in the policy or the 3D view dies
-       on the one page that cannot report it. */
-    chk('the bundle permits every block it inlined, and the lazy runtime, by hash',
-        hashes === blocks + 1 && bScript.indexOf('unsafe-inline') < 0,
-        hashes + ' hashes for ' + blocks + ' inline blocks + 1 lazy runtime');
+    const blocks = [...bundled.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m=>Buffer.from(m[1]));
+    const packed = [...bundled.matchAll(/<script type="text\/plain" id="ancestor-packed-\d+" data-source="[^"]+">([^<]+)<\/script>/g)]
+      .map(m=>zlib.gunzipSync(Buffer.from(m[1],'base64')));
+    const runtime=fs.readFileSync(path.join(ROOT,'js/vendor/three-bundle.js'));
+    const hash=b=>"'sha256-"+crypto.createHash('sha256').update(b).digest('base64')+"'";
+    const expected=new Set(blocks.concat(packed,[runtime]).map(hash));
+    const actual=new Set(bScript.match(/'sha256-[^']+'/g) || []);
+    /* Check exact hash membership, not just a count: packed translations and
+       the lazy 3D runtime are created as executable script elements later. */
+    chk('the bundle permits exactly its inline, packed and lazy scripts by hash',
+        expected.size===actual.size && [...expected].every(h=>actual.has(h)) && packed.length>0 &&
+        bScript.indexOf("'unsafe-inline'")<0 && bScript.indexOf("'unsafe-eval'")<0,
+        actual.size+' hashes for '+blocks.length+' inline blocks, '+packed.length+' packed blocks and one lazy runtime');
 
     chk('zero errors in dist/ancestor.html', distErrors.length === 0, distErrors.join('; '));
     chk('zero console or page errors across the entire modular browser journey',

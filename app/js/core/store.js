@@ -12,7 +12,7 @@ const SCHEMA_VERSION = 3;
    `tests/ui.js` fails when the two disagree — so a deploy that forgets to bump
    one of them is caught by the gate instead of being discovered by a person
    whose browser is holding two builds at once. */
-const APP_BUILD = 'v35';
+const APP_BUILD = 'v65';
 const BUILD_KEY = 'ancestor.build.v1';
 
 /* The last uncaught error, kept across the tab that saw it. `LAST_UNCAUGHT`
@@ -69,8 +69,10 @@ function defaultState(){
       daysPerWeek: 3,
       sessionMinutes: 50,
       shiftType: 'none',       // 'none' | 'night' | 'rotating'
-      sleepHours: 7,
-      sleepVariability: 2,     // 1 consistent .. 3 irregular
+      sleepHours: 7,           // slider starting value, not an answer by itself
+      sleepBaselineEnabled: false, // explicit opt-in; legacy records stay off
+      sleepBaselineSince: null,    // do not apply a current answer to the past
+      sleepVariability: 2,     // legacy answer retained, no longer requested
       usualWake: 7,
       style: 'std',            // 'hit' | 'std' | 'min' | 'freq'
       unit: 'kg',
@@ -85,7 +87,7 @@ function defaultState(){
       environment: 'gym',
       positions: [],
       needs: {},
-      display: { textScale:1, highContrast:false, reducedMotion:'auto', simpleUI:false, captions:true },
+      display: { textScale:1, highContrast:false, reducedMotion:'auto', simpleUI:false, captions:true, theme:'dark' },
       /* --- schema v3, additive ---
          Optional. Only ever used to report total system load for bodyweight
          movements. Null means "not recorded", and the app then reports
@@ -100,6 +102,10 @@ function defaultState(){
     bodyweights: [],           // dated weigh-in log [{id, date, w}]
     lastExportAt: null,        // timestamp of most recent JSON export
     adaptation: {},            // per-muscle learned recovery multiplier
+    /* Optional, self-reported information stays in this same local record and
+       its exports. Missing fields are unknown, not zero or "no". */
+    intelligence: { context:{}, soreness:[], nutrition:[], measurements:[], experiments:[], forecasts:[], responses:[],
+      lighterWeeks:[], scheduleReviews:[], volumeQuestions:[], responseProfileEnabled:false },
     science: {                 // Science Hub progress — additive, never destructive
       read: [], achievements: [], explorers: [], evidenceOpened: []
     }
@@ -110,72 +116,192 @@ let STATE = null;
 let STORAGE_PERSISTED = null;  // null = unknown, true/false once queried
 const IDB_NAME = 'ancestor_vault';
 const IDB_STORE = 'kv';
+/* A durable tombstone prevents an old mirror from being resurrected when an
+   erase or a delayed IndexedDB operation fails. It contains no user data. */
+const IDB_ERASE_KEY = 'ancestor.mirror.erased.v1';
+const ERASE_NOTICE_KEY = 'ancestor.erase.incomplete.v1';
+const IDB_UNCHECKED_KEY = 'ancestor.mirror.unchecked.v1';
+let ERASE_INCOMPLETE = false, MIRROR_UNCHECKED = false;
 
-function idbMirrorPut(raw){
-  try{
-    if(typeof indexedDB === 'undefined' || !indexedDB) return;
-    if(typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent || '')) return;
-    const req = indexedDB.open(IDB_NAME, 1);
+/* Old versions could create an empty database while clearing. Repair only that
+   case by upgrading it; a healthy v1 vault and its records stay untouched. */
+function openVault(onOpen, onFailure){
+  let settled = false;
+  const fail = () => { if(settled) return; settled = true; if(onFailure) onFailure(); };
+  function open(version){
+    const req = version ? indexedDB.open(IDB_NAME, version) : indexedDB.open(IDB_NAME);
     req.onupgradeneeded = () => {
-      const db = req.result;
-      if(!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE);
+      if(!req.result.objectStoreNames.contains(IDB_STORE)) req.result.createObjectStore(IDB_STORE);
     };
+    req.onerror = req.onblocked = fail;
     req.onsuccess = () => {
+      const db = req.result;
+      if(settled){ db.close(); return; }
+      if(!db.objectStoreNames.contains(IDB_STORE)){
+        const next = db.version + 1; db.close();
+        try{ open(next); }catch(e){ fail(); }
+        return;
+      }
+      settled = true; onOpen(db);
+    };
+  }
+  try{
+    if(typeof indexedDB === 'undefined' || !indexedDB ||
+       (typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent || ''))) return fail();
+    open();
+  }catch(e){ fail(); }
+}
+
+function idbMirrorPut(raw, onDone){
+  let done = false;
+  const finish = ok => { if(done) return; done = true; if(typeof onDone === 'function') onDone(ok); };
+  openVault(db => {
+      if(done){ db.close(); return; }
       try{
-        const db = req.result;
+        /* A newer write or erase wins over a queued, older mirror put. */
+        if(MIRROR_UNCHECKED || localStorage.getItem(IDB_UNCHECKED_KEY) !== null ||
+           localStorage.getItem(STORE_KEY) !== raw){ db.close(); finish(false); return; }
         const tx = db.transaction(IDB_STORE, 'readwrite');
         tx.objectStore(IDB_STORE).put(raw, STORE_KEY);
-        tx.oncomplete = () => db.close();
-      }catch(e){}
-    };
-  }catch(e){}
+        tx.oncomplete = () => {
+          db.close();
+          try{
+            if(localStorage.getItem(STORE_KEY) === raw && localStorage.getItem(IDB_ERASE_KEY) !== null)
+              localStorage.removeItem(IDB_ERASE_KEY);
+          }catch(e){ /* leaving the tombstone is safer than restoring old data */ }
+          finish(true);
+        };
+        tx.onerror = tx.onabort = () => { db.close(); finish(false); };
+      }catch(e){ db.close(); finish(false); }
+  }, () => finish(false));
 }
 
-function idbMirrorClear(){
-  try{
-    if(typeof indexedDB === 'undefined' || !indexedDB) return;
-    if(typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent || '')) return;
-    const req = indexedDB.open(IDB_NAME, 1);
-    req.onsuccess = () => {
+function idbMirrorClear(onDone){
+  let done = false;
+  const timer = setTimeout(() => finish(false), 10000);
+  const finish = ok => { if(done) return; done = true; clearTimeout(timer); if(typeof onDone === 'function') onDone(ok); };
+  openVault(db => {
+      if(done){ db.close(); return; }
       try{
-        const db = req.result;
-        if(!db.objectStoreNames.contains(IDB_STORE)){ db.close(); return; }
+        /* A new primary record may have been saved while the erase was pending.
+           Mirror that new record instead of clearing its backup. */
+        const current = localStorage.getItem(STORE_KEY);
+        if(current !== null){ db.close(); idbMirrorPut(current, finish); return; }
         const tx = db.transaction(IDB_STORE, 'readwrite');
         tx.objectStore(IDB_STORE).delete(STORE_KEY);
-        tx.oncomplete = () => db.close();
-      }catch(e){}
-    };
-  }catch(e){}
+        tx.oncomplete = () => {
+          db.close();
+          try{
+            const after = localStorage.getItem(STORE_KEY);
+            if(after !== null){ idbMirrorPut(after, finish); return; }
+            finish(true);
+          }catch(e){ finish(false); }
+        };
+        tx.onerror = tx.onabort = () => { db.close(); finish(false); };
+      }catch(e){ db.close(); finish(false); }
+  }, () => finish(false));
 }
 
+function clearUncheckedMirror(){
+  try{ localStorage.removeItem(IDB_UNCHECKED_KEY); MIRROR_UNCHECKED = false; return true; }
+  catch(e){ return false; }
+}
+function markUncheckedMirror(){
+  MIRROR_UNCHECKED = true;
+  try{ localStorage.setItem(IDB_UNCHECKED_KEY, '1'); }catch(e){}
+}
+function showUncheckedMirror(){ if(typeof paintStoreFlag === 'function') paintStoreFlag(); }
 function idbRecoverIfEmpty(onRecovered){
   try{
-    if(typeof indexedDB === 'undefined' || !indexedDB) return;
     if(typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent || '')) return;
-    if(localStorage.getItem(STORE_KEY)) return;
-    const req = indexedDB.open(IDB_NAME, 1);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if(!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE);
-    };
-    req.onsuccess = () => {
+    if(localStorage.getItem(STORE_KEY) !== null || localStorage.getItem(IDB_ERASE_KEY) !== null || LOAD_FAILED) return;
+    if(MIRROR_UNCHECKED || localStorage.getItem(IDB_UNCHECKED_KEY) !== null){ MIRROR_UNCHECKED = true; showUncheckedMirror(); return; }
+    /* Block mirror writes until the potentially older copy has been checked. */
+    markUncheckedMirror();
+    const initialState = STATE, initialSnapshot = JSON.stringify(STATE);
+    openVault(db => {
       try{
-        const db = req.result;
         const tx = db.transaction(IDB_STORE, 'readonly');
         const g = tx.objectStore(IDB_STORE).get(STORE_KEY);
         g.onsuccess = () => {
           db.close();
-          if(g.result && !localStorage.getItem(STORE_KEY)){
+          try{
+            if(g.result == null){
+              if(clearUncheckedMirror()){
+                const current = localStorage.getItem(STORE_KEY);
+                if(current !== null) idbMirrorPut(current);
+              }
+              showUncheckedMirror();
+              if(!MIRROR_UNCHECKED && typeof onRecovered === 'function') onRecovered(null, false);
+              return;
+            }
+            /* A person may have entered data, or another tab may have written,
+               while IndexedDB was opening. Neither may be replaced by a mirror. */
+            if(STATE !== initialState || JSON.stringify(STATE) !== initialSnapshot ||
+               LOAD_FAILED || STORAGE_FAILED || STORE_CONFLICT || localStorage.getItem(STORE_KEY) !== null ||
+               localStorage.getItem(IDB_ERASE_KEY) !== null){ showUncheckedMirror(); return; }
+            const raw = typeof g.result === 'string' ? g.result : JSON.stringify(g.result);
+            let recovered, stored;
             try{
-              STATE = migrate(JSON.parse(g.result));
-              localStorage.setItem(STORE_KEY, JSON.stringify(STATE));
-              if(typeof onRecovered === 'function') onRecovered(STATE);
-            }catch(err){}
-          }
+              const parsed = JSON.parse(raw);
+              validateDataRecord(parsed);
+              recovered = migrate(parsed); stored = JSON.stringify(recovered);
+            }catch(err){
+              /* The mirror may be the only surviving copy. Keep its exact bytes
+                 and block writes when it is malformed or from a newer schema. */
+              LOAD_FAILED = true; LOAD_NEWER = !!(err && err.code === 'newer'); RAW_RECORD = raw;
+              if(typeof paintStoreFlag === 'function') paintStoreFlag();
+              return;
+            }
+            let saved = false;
+            try{ localStorage.setItem(STORE_KEY, stored); LAST_STORED_RAW = stored; saved = true; }
+            catch(err){ STORAGE_FAILED = true; }
+            /* The unchanged initial state may safely adopt the valid mirror even
+               if its write failed: the warning and export now protect that data. */
+            STATE = recovered;
+            if(saved && clearUncheckedMirror()) idbMirrorPut(stored);
+            showUncheckedMirror();
+            if(typeof onRecovered === 'function') onRecovered(STATE, saved);
+          }catch(err){}
         };
-      }catch(e){}
-    };
+        g.onerror = () => { db.close(); showUncheckedMirror(); };
+      }catch(e){ db.close(); showUncheckedMirror(); }
+    }, showUncheckedMirror);
   }catch(e){}
+}
+
+function keepUncheckedMirror(){
+  openVault(db => {
+    try{
+      const g = db.transaction(IDB_STORE, 'readonly').objectStore(IDB_STORE).get(STORE_KEY);
+      g.onsuccess = () => {
+        db.close();
+        try{
+          if(g.result != null){
+            const raw = typeof g.result === 'string' ? g.result : JSON.stringify(g.result);
+            const key = STORE_KEY + '.damaged.' + Date.now() + '.' + Math.random().toString(36).slice(2,7);
+            try{
+              const u=URL.createObjectURL(new Blob([raw],{type:'application/json'}));
+              const a=document.createElement('a');a.href=u;a.download='ancestor-older-backup.json';
+              document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),1000);
+            }catch(e){ /* The archive below is the second copy. */ }
+            localStorage.setItem(key, raw);
+            if(localStorage.getItem(key) !== raw) throw new Error('archive failed');
+          }
+          if(!clearUncheckedMirror()) throw new Error('marker failed');
+          const current = localStorage.getItem(STORE_KEY);
+          if(current !== null) idbMirrorPut(current);
+          const settled = typeof settlePendingDraft === 'function' ? settlePendingDraft() : null;
+          showUncheckedMirror();
+          if(settled && (settled.converted || settled.completed)){
+            if(typeof render === 'function') render();
+            if(settled.converted) toast(t('unit.draftConverted'), 'alert');
+          } else if(g.result != null) toast(t('app.load.kept'), 'ok');
+        }catch(e){ toast(t('data.archiveFailed'), 'alert'); }
+      };
+      g.onerror = () => { db.close(); toast(t('data.archiveFailed'), 'alert'); };
+    }catch(e){ db.close(); toast(t('data.archiveFailed'), 'alert'); }
+  }, () => toast(t('data.archiveFailed'), 'alert'));
 }
 
 function requestPersistentStorage(onDone){
@@ -201,38 +327,159 @@ function requestPersistentStorage(onDone){
 let LOAD_FAILED = false;
 let LOAD_NEWER = false;   /* …written by a version that knows more than this one */
 let RAW_RECORD = null;
+/* The exact disk value this tab last read or wrote. `undefined` means this tab
+   has not loaded yet; null means it saw no record. A differing value is not
+   silently overwritten, even if the other tab's storage event is still queued. */
+let LAST_STORED_RAW;
+let STORE_CONFLICT = false;
+let STORAGE_READ_FAILED = false;
+
+function dataError(code){ const e = new Error(code); e.code = code; return e; }
+function dataObject(value){ return !!value && typeof value === 'object' && !Array.isArray(value); }
+/* Optional intelligence fields may be absent, but nested objects cannot be
+   interpreted as text, dates or numbers by the UI. Reject unsafe shapes while
+   retaining the original import bytes; do not silently discard the rows. */
+function validOptionalFields(obj, strings, numbers, lists){
+  const absent = v => v === undefined || v === null;
+  return strings.every(k => absent(obj[k]) || typeof obj[k] === 'string') &&
+    numbers.every(k => absent(obj[k]) || (typeof obj[k] === 'number' && Number.isFinite(obj[k]))) &&
+    lists.every(k => absent(obj[k]) || (Array.isArray(obj[k]) && obj[k].every(v=>typeof v === 'string')));
+}
+function dataVersion(record){
+  if(!dataObject(record)) throw dataError('invalid');
+  if(!Object.prototype.hasOwnProperty.call(record, 'version')) return 0;
+  const v = record.version;
+  if(!Number.isSafeInteger(v) || v < 0) throw dataError('invalid');
+  return v;
+}
+/* Allow missing fields from older backups, but never "repair" a malformed
+   collection into an empty one. Unknown fields and exercise IDs stay intact. */
+function validateDataRecord(record){
+  const parsed = record;
+  dataVersion(parsed);
+  if(parsed.version > SCHEMA_VERSION) throw dataError('newer');
+  const known = ['profile','sessions','sleep','shifts','feelings','bodyweights','plan','science'];
+  if(!known.some(k => Object.prototype.hasOwnProperty.call(record, k))) throw dataError('invalid');
+  if(Object.prototype.hasOwnProperty.call(record, 'profile') && !dataObject(record.profile)) throw dataError('invalid');
+  /* An explicitly unknown profile unit cannot be treated as kilograms: keep
+     the original record recoverable instead of relabelling or converting it. */
+  if(record.profile && Object.prototype.hasOwnProperty.call(record.profile,'unit') &&
+     !['kg','lb'].includes(record.profile.unit)) throw dataError('invalid');
+  for(const key of ['plan','science','adaptation','intelligence']){
+    if(record[key] != null && !dataObject(record[key])) throw dataError('invalid');
+  }
+  const intel = record.intelligence;
+  if(intel){
+    if(intel.responseProfileEnabled != null && typeof intel.responseProfileEnabled !== 'boolean') throw dataError('invalid');
+    if(intel.context != null && (!dataObject(intel.context) ||
+       !validOptionalFields(intel.context,['sex','medical','family','stress'],['age','ageAt','stressAt','updatedAt'],[]))) throw dataError('invalid');
+    const fields = {
+      soreness:[['id','muscle'],['date','level'],[]],
+      nutrition:[['id','day'],['date','protein','carbs','fat','energy','water'],[]],
+      measurements:[['id','site','side'],['date','cm'],[]],
+      experiments:[['id','hypothesis','exerciseId','variable'],['createdAt','baselineAt','changeAt','endAt'],[]],
+      forecasts:[['id','status','outcome'],['madeAt','forAt','reviewedAt'],['exerciseIds','reasonKeys','limitations']],
+      responses:[['id','choice'],['recordedAt'],[]],
+      lighterWeeks:[['id','planId','exerciseId','unit'],['version','startedAt','endAt'],[]],
+      scheduleReviews:[['id','zone'],['version','madeAt','anchor','availableDays','intendedDays'],[]],
+      volumeQuestions:[['id','exerciseId','muscle','unit','zone','expectation'],['version','madeAt','days','low','high'],[]]
+    };
+    for(const key of Object.keys(fields)){
+      if(Object.prototype.hasOwnProperty.call(intel, key) && !Array.isArray(intel[key])) throw dataError('invalid');
+      if(Array.isArray(intel[key]) && intel[key].some(item => !dataObject(item) ||
+        !validOptionalFields(item,fields[key][0],fields[key][1],fields[key][2]))) throw dataError('invalid');
+    }
+    /* Preserve incomplete records for review/deletion, but reject unsafe
+       nested types rather than silently replacing imported personal data. */
+    for(const review of intel.scheduleReviews || []){
+      if(review.boundaries != null && (!Array.isArray(review.boundaries) ||
+         review.boundaries.some(x=>typeof x!=='number' || !Number.isFinite(x)))) throw dataError('invalid');
+    }
+    /* These copies are optional, but unsafe nested import shapes must not
+       become dates or numbers through coercion. Missing data stays missing. */
+    for(const review of intel.lighterWeeks || []){
+      if(review.samples != null && (!Array.isArray(review.samples) || review.samples.some(x=>!dataObject(x) ||
+         !validOptionalFields(x,['id'],['date','w','r','rir'],[])))) throw dataError('invalid');
+      if(review.fatigue != null && (!dataObject(review.fatigue) ||
+         !validOptionalFields(review.fatigue,['id'],['date','level'],[]))) throw dataError('invalid');
+      if(review.priorWork != null && (!dataObject(review.priorWork) ||
+         !validOptionalFields(review.priorWork,['checksum'],['sets','sessions'],[]))) throw dataError('invalid');
+    }
+  }
+  if(record.plan){
+    const plan=record.plan;
+    if(plan.sessions != null && !Array.isArray(plan.sessions)) throw dataError('invalid');
+    if(plan.priorities != null && (!Array.isArray(plan.priorities) || plan.priorities.some(x=>typeof x !== 'string'))) throw dataError('invalid');
+    if(plan.restSec != null && (typeof plan.restSec !== 'number' || !Number.isFinite(plan.restSec))) throw dataError('invalid');
+    const planDayIds = new Set();
+    for(const day of plan.sessions || []){
+      /* Planner actions address a day by ID. Duplicate or absent IDs cannot
+         be edited safely: refuse the backup without rewriting any records. */
+      if(!dataObject(day) || !Array.isArray(day.exercises) ||
+         (day.focus != null && (!Array.isArray(day.focus) || day.focus.some(x=>typeof x !== 'string'))) ||
+         (day.name != null && typeof day.name !== 'string') ||
+         typeof day.id !== 'string' || !day.id.trim() || planDayIds.has(day.id)) throw dataError('invalid');
+      planDayIds.add(day.id);
+      for(const entry of day.exercises){
+        if(!dataObject(entry) || !validOptionalFields(entry,['id'],['sets','rir'],[]) ||
+           (entry.reps != null && (!Array.isArray(entry.reps) || entry.reps.some(x=>typeof x !== 'number' || !Number.isFinite(x)))))
+          throw dataError('invalid');
+      }
+    }
+  }
+  for(const key of ['sessions','sleep','shifts','feelings','bodyweights']){
+    if(Object.prototype.hasOwnProperty.call(record, key) && !Array.isArray(record[key])) throw dataError('invalid');
+    if(Array.isArray(record[key]) && record[key].some(item => !dataObject(item))) throw dataError('invalid');
+  }
+  for(const session of record.sessions || []){
+    if(session.unitUncertain != null && typeof session.unitUncertain !== 'boolean') throw dataError('invalid');
+    if(session.sequenceReport != null && (!dataObject(session.sequenceReport) ||
+       !validOptionalFields(session.sequenceReport,['choice','checksum'],['version','recordedAt'],[]))) throw dataError('invalid');
+    if(Object.prototype.hasOwnProperty.call(session, 'exercises') && !Array.isArray(session.exercises)) throw dataError('invalid');
+    for(const ex of session.exercises || []){
+      if(!dataObject(ex) || (ex.id != null && typeof ex.id!=='string')) throw dataError('invalid');
+      if(Object.prototype.hasOwnProperty.call(ex, 'sets') && !Array.isArray(ex.sets)) throw dataError('invalid');
+      if((ex.sets || []).some(set => !dataObject(set))) throw dataError('invalid');
+    }
+  }
+  if((record.bodyweights || []).some(b => typeof b.w !== 'number' || !isFinite(b.w) || b.w <= 0 ||
+    (b.unitUncertain != null && typeof b.unitUncertain !== 'boolean'))) throw dataError('invalid');
+  return record;
+}
 
 function loadState(){
+  try{
+    ERASE_INCOMPLETE = localStorage.getItem(ERASE_NOTICE_KEY) === '1';
+    MIRROR_UNCHECKED = localStorage.getItem(IDB_UNCHECKED_KEY) !== null;
+  }catch(e){}
   let raw = null;
   try{
     raw = localStorage.getItem(STORE_KEY);
   }catch(e){
-    /* Storage is unavailable, not damaged. A clean start is the only option and
-       there is nothing to protect. */
+    /* We do not know whether an existing record is behind the failed read.
+       Keep the new state in memory and refuse to overwrite an unseen record. */
+    STORAGE_READ_FAILED = true; STORAGE_FAILED = true;
+    /* Until an unseen primary can be checked, the mirror might be the only
+       remaining copy. A later retry must not silently overwrite it. */
+    markUncheckedMirror();
     STATE = defaultState();
     return STATE;
   }
-  if(!raw){
+  LAST_STORED_RAW = raw;
+  if(raw === null){
     STATE = defaultState();
     return STATE;
   }
   try{
     const parsed = JSON.parse(raw);
-    /* A record from a newer build is not a corrupt record, but it is the same
-       danger: migrate() would stamp it with this build's version and drop the
-       fields it does not know on the next save. Refuse it too, and say why. */
-    if(parsed && typeof parsed.version === 'number' && parsed.version > SCHEMA_VERSION){
-      LOAD_NEWER = true;
-    }
+    validateDataRecord(parsed);
     STATE = migrate(parsed);
-    LOAD_FAILED = LOAD_NEWER;
-    if(LOAD_NEWER){ RAW_RECORD = raw; return STATE; }
-    RAW_RECORD = null;
+    LOAD_FAILED = false; LOAD_NEWER = false; RAW_RECORD = null;
     return STATE;
   }catch(e){
-    LOAD_NEWER = false;
-    /* There is a record and this build cannot open it. Keep the bytes, refuse to
-       overwrite them, and say so. */
+    /* Syntactically valid JSON can still be a damaged or newer log. Keep its
+       exact bytes and refuse writes rather than migrating it into an empty log. */
+    LOAD_NEWER = !!(e && e.code === 'newer');
     LOAD_FAILED = true;
     RAW_RECORD = raw;
     STATE = defaultState();
@@ -256,11 +503,18 @@ function reloadState(){
    again. Returns the bytes that were held, so the caller can hand them over. */
 function archiveDamagedRecord(){
   const raw = RAW_RECORD;
-  const stamped = STORE_KEY + '.damaged.' + Date.now();
+  if(raw == null) return false;
+  const stamped = STORE_KEY + '.damaged.' + Date.now() + '.' + Math.random().toString(36).slice(2,7);
   try{
-    if(raw != null) localStorage.setItem(stamped, raw);
-    localStorage.removeItem(STORE_KEY);
-  }catch(e){ /* a full disk cannot hold the copy; the download still can */ }
+    const current = localStorage.getItem(STORE_KEY);
+    /* A different tab may have replaced the record since this one was read. */
+    if(current !== null && current !== raw) return false;
+    localStorage.setItem(stamped, raw);
+    if(localStorage.getItem(stamped) !== raw) return false;
+    if(current !== null) localStorage.removeItem(STORE_KEY);
+  }catch(e){ return false; }
+  LAST_STORED_RAW = null;
+  STORE_CONFLICT = false;
   LOAD_FAILED = false;
   LOAD_NEWER = false;
   RAW_RECORD = null;
@@ -274,6 +528,14 @@ function migrate(s){
   const out = Object.assign({}, d, s);
   out.profile = Object.assign({}, d.profile, s.profile || {});
   out.profile = migrateProfile(out.profile);      // v1 -> v2, additive, never destroys
+  /* Old defaults were not answers. Malformed opt-ins cannot activate a
+     fallback; keep the old hour/variability values for export. */
+  if(out.profile.sleepBaselineEnabled !== true ||
+     !Number.isFinite(out.profile.sleepBaselineSince) || out.profile.sleepBaselineSince <= 0 || out.profile.sleepBaselineSince > Date.now() ||
+     typeof out.profile.sleepHours !== 'number' || !Number.isFinite(out.profile.sleepHours) ||
+     out.profile.sleepHours < 3 || out.profile.sleepHours > 11){
+    out.profile.sleepBaselineEnabled = false;
+  }
   if(out.profile.bodyweight !== null && typeof out.profile.bodyweight !== 'number'){
     out.profile.bodyweight = null;
   }
@@ -283,6 +545,10 @@ function migrate(s){
   (out.sessions || []).forEach(migrateSession);
   if(!Array.isArray(out.profile.limits)) out.profile.limits = [];
   if(!out.adaptation || typeof out.adaptation !== 'object') out.adaptation = {};
+  /* Missing fields are additive. validateDataRecord rejects malformed saved
+     collections before migration rather than silently replacing their bytes. */
+  out.intelligence = Object.assign({}, d.intelligence, s.intelligence || {});
+  out.intelligence.context = Object.assign({}, out.intelligence.context || {});
   out.science = Object.assign({ read:[], achievements:[], explorers:[], evidenceOpened:[] },
                               out.science || {});
   /* Language: only one of the seven we ship, otherwise "not chosen". */
@@ -306,12 +572,24 @@ function saveState(){
     }
     return false;
   }
+  if(STORE_CONFLICT){
+    if(typeof paintStoreFlag === 'function') try{ paintStoreFlag(); } catch(e){}
+    return false;
+  }
   let ok = false;
   try{
-    const raw = JSON.stringify(STATE);
-    localStorage.setItem(STORE_KEY, raw);
-    idbMirrorPut(raw);
-    ok = true;
+    const current = localStorage.getItem(STORE_KEY);
+    if(STORAGE_READ_FAILED && current === null){ STORAGE_READ_FAILED = false; LAST_STORED_RAW = null; }
+    if((STORAGE_READ_FAILED && current !== null) ||
+       (LAST_STORED_RAW !== undefined && current !== LAST_STORED_RAW)){
+      STORE_CONFLICT = true; STORAGE_FAILED = true;
+    } else {
+      const raw = JSON.stringify(STATE);
+      localStorage.setItem(STORE_KEY, raw);
+      LAST_STORED_RAW = raw;
+      idbMirrorPut(raw);
+      ok = true;
+    }
   }
   catch(e){ ok = false; }
   STORAGE_FAILED = !ok;
@@ -323,13 +601,27 @@ function saveState(){
 
 function getState(){ return STATE || loadState(); }
 
-function eraseAll(){
-  try{ localStorage.removeItem(STORE_KEY); }catch(e){}
-  idbMirrorClear();
+function eraseAll(onMirrorCleared){
+  let previousMarker = null;
+  try{
+    previousMarker = localStorage.getItem(IDB_ERASE_KEY);
+    localStorage.setItem(IDB_ERASE_KEY, '1');
+    localStorage.removeItem(STORE_KEY);
+  }catch(e){
+    try{
+      if(previousMarker === null) localStorage.removeItem(IDB_ERASE_KEY);
+      else localStorage.setItem(IDB_ERASE_KEY, previousMarker);
+    }catch(_e){}
+    return false;
+  }
+  LAST_STORED_RAW = null;
+  STORE_CONFLICT = false;
+  STORAGE_FAILED = false; STORAGE_READ_FAILED = false;
   LOAD_FAILED = false;
   LOAD_NEWER = false;
   RAW_RECORD = null;
   STATE = defaultState();
+  idbMirrorClear(onMirrorCleared);
   return STATE;
 }
 
@@ -374,13 +666,46 @@ function migrateSession(sess){
 function exportJSON(){
   return JSON.stringify(getState(), null, 2);
 }
-function importJSON(text){
-  const parsed = JSON.parse(text);
-  if(!parsed || typeof parsed !== 'object') throw new Error('bad file');
-  STATE = migrate(parsed);
-  saveState();
+function prepareImport(text){
+  let parsed;
+  try{ parsed = JSON.parse(text); }catch(e){ throw dataError('invalid'); }
+  validateDataRecord(parsed);
+  try{ return migrate(parsed); }catch(e){ throw dataError('invalid'); }
+}
+function commitImport(candidate){
+  if(LOAD_FAILED || (typeof RAW_DRAFT !== 'undefined' && RAW_DRAFT !== null)) throw dataError('unreadable');
+  if(typeof ACTIVE !== 'undefined' && ACTIVE) throw dataError('active');
+  if(STORAGE_READ_FAILED || STORAGE_FAILED || STORE_CONFLICT ||
+     (typeof DRAFT_CONFLICT !== 'undefined' && DRAFT_CONFLICT) ||
+     (typeof DRAFT_STORAGE_FAILED !== 'undefined' && DRAFT_STORAGE_FAILED) ||
+     (typeof DRAFT_MAIN_PENDING !== 'undefined' && DRAFT_MAIN_PENDING)) throw dataError('unsaved');
+  let raw;
+  try{
+    const current = localStorage.getItem(STORE_KEY);
+    if(LAST_STORED_RAW === undefined || current !== LAST_STORED_RAW){
+      STORE_CONFLICT = true; STORAGE_FAILED = true;
+      if(typeof paintStoreFlag === 'function') paintStoreFlag();
+      throw dataError('unsaved');
+    }
+    /* The draft lives under a different key. Recheck its actual bytes even if
+       the other tab's storage event has not arrived yet. Import never replaces
+       or silently detaches a workout that appeared after the initial check. */
+    if(typeof DRAFT_KEY !== 'undefined' && (typeof LAST_DRAFT_RAW === 'undefined' ||
+       LAST_DRAFT_RAW !== null || localStorage.getItem(DRAFT_KEY) !== LAST_DRAFT_RAW)){
+      if(typeof DRAFT_CONFLICT !== 'undefined') DRAFT_CONFLICT = true;
+      if(typeof paintStoreFlag === 'function') paintStoreFlag();
+      throw dataError('unsaved');
+    }
+    raw = JSON.stringify(candidate);
+    localStorage.setItem(STORE_KEY, raw);
+  }catch(e){ if(e && e.code === 'unsaved') throw e; throw dataError('write'); }
+  /* Never adopt a replacement in memory until its local write has succeeded. */
+  STATE = candidate;
+  LAST_STORED_RAW = raw;
+  idbMirrorPut(raw);
   return STATE;
 }
+function importJSON(text){ return commitImport(prepareImport(text)); }
 
 /* ---------- logging helpers ---------- */
 function addSession(obj){
@@ -390,10 +715,14 @@ function addSession(obj){
   saveState();
   return rec;
 }
-function deleteSession(id){
-  const s = getState();
-  s.sessions = s.sessions.filter(x => x.id !== id);
-  saveState();
+function deleteSession(id, index){
+  const s = getState(), row = sessionRecord(s,id,index);
+  if(!row) return false;
+  const at=s.sessions.indexOf(row);
+  s.sessions.splice(at,1);
+  /* A failed/conflicting write must not make the only in-memory copy vanish. */
+  if(!saveState()){s.sessions.splice(at,0,row);return false;}
+  return true;
 }
 
 /* ------------------------------------------------------------------------
@@ -403,23 +732,42 @@ function deleteSession(id){
    once and every derived figure — volume, records, trends, recovery — is
    recomputed on the next read instead of being cached anywhere.
    ---------------------------------------------------------------------- */
-function findSession(id){
-  const s = getState();
-  return s.sessions.filter(x => x.id === id)[0] || null;
+/* Imported histories can contain duplicate or missing IDs. A displayed row
+   carries its original index; ID-only calls refuse ambiguous matches. */
+function sessionRecord(state, id, index){
+  const rows = state && Array.isArray(state.sessions) ? state.sessions : [];
+  const key = x => x && (typeof x.id === 'string' || typeof x.id === 'number') ? String(x.id) : '';
+  const wanted = id == null ? '' : String(id);
+  if(Number.isInteger(index)) return rows[index] && key(rows[index]) === wanted ? rows[index] : null;
+  const matches = rows.filter(x=>key(x) === wanted);
+  return matches.length === 1 ? matches[0] : null;
 }
-function updateSet(sessionId, exIdx, setIdx, patch){
-  const sess = findSession(sessionId);
+function findSession(id, index){ return sessionRecord(getState(),id,index); }
+function updateSet(sessionId, exIdx, setIdx, patch, index){
+  const sess = findSession(sessionId,index);
   if(!sess || !sess.exercises[exIdx] || !sess.exercises[exIdx].sets[setIdx]) return false;
   Object.assign(sess.exercises[exIdx].sets[setIdx], patch || {});
   saveState();
   return true;
 }
-function deleteSet(sessionId, exIdx, setIdx){
-  const sess = findSession(sessionId);
+function deleteSet(sessionId, exIdx, setIdx, index){
+  const sess = findSession(sessionId,index);
   if(!sess || !sess.exercises[exIdx] || !sess.exercises[exIdx].sets[setIdx]) return false;
-  sess.exercises[exIdx].sets.splice(setIdx, 1);
-  // an exercise with nothing left is not an exercise that was performed
-  if(!sess.exercises[exIdx].sets.length) sess.exercises.splice(exIdx, 1);
+  const row = sess.exercises[exIdx];
+  row.sets.splice(setIdx, 1);
+  /* Keep the original target, even if the last actual set was corrected away. */
+  if(!row.sets.length && !(row.plan && Number.isInteger(row.plan.sets) && row.plan.sets > 0))
+    sess.exercises.splice(exIdx, 1);
+  saveState();
+  return true;
+}
+function pruneEditedSession(id,index){
+  const s = getState(), sess = sessionRecord(s,id,index);
+  if(!sess) return false;
+  /* Preserve other skipped, incomplete or note-only rows. Only the session
+     whose last exercise row was explicitly removed can be pruned here. */
+  if((sess.exercises || []).length) return false;
+  s.sessions.splice(s.sessions.indexOf(sess),1);
   saveState();
   return true;
 }
@@ -448,10 +796,19 @@ function addFeeling(rec){
   const r = Object.assign({ id: uid(), date: Date.now() }, rec);
   s.feelings.push(r); saveState(); return r;
 }
-function latestFeeling(){
-  const s = getState();
-  if(!s.feelings.length) return null;
-  return s.feelings.slice().sort((a,b)=>b.date-a.date)[0];
+function latestFeeling(state, now){
+  const s = state || getState(), at = now === undefined ? Date.now() : now;
+  return (s.feelings || []).filter(f => f && num(f.date) !== null && num(f.date) > 0 && num(f.date) <= at)
+    .sort((a,b)=>num(b.date)-num(a.date))[0] || null;
+}
+function latestUsableBodyweight(state,now){
+  const u=state.profile && state.profile.unit, at=Number.isFinite(now) ? now : Date.now();
+  const usable=(Array.isArray(state.bodyweights) ? state.bodyweights : []).filter(b=>b && typeof b.date==='number' &&
+    Number.isFinite(b.date) && b.date>0 && b.date<=at && typeof b.w==='number' && Number.isFinite(b.w) && b.w>0 &&
+    bodyweightUnitMatches(b,u,true)).sort((a,b)=>a.date-b.date);
+  if(!usable.length) return null;
+  const last=usable[usable.length-1];
+  return usable.filter(b=>b.date===last.date).length===1 ? last.w : null;
 }
 function addBodyweight(weightVal, dateMs){
   const w = +weightVal;
@@ -459,17 +816,27 @@ function addBodyweight(weightVal, dateMs){
   const s = getState();
   s.bodyweights = s.bodyweights || [];
   const rec = { id: uid(), date: dateMs || Date.now(), w: Math.round(w * 10) / 10 };
+  /* New weigh-ins record their unit. Older entries remain unit-unknown; their
+     provenance cannot be reconstructed from today's profile setting. */
+  if(s.profile && ['kg','lb'].includes(s.profile.unit)) rec.unit = s.profile.unit;
   s.bodyweights.push(rec);
   s.bodyweights.sort((a,b) => a.date - b.date);
-  s.profile.bodyweight = s.bodyweights[s.bodyweights.length - 1].w;
+  s.profile.bodyweight = latestUsableBodyweight(s,Date.now());
   saveState();
   return rec;
 }
+/* The history sheet addresses one row by its original index, so duplicate or
+   missing imported IDs cannot make one delete action erase multiple entries. */
+function deleteBodyweightAt(index){
+  const s=getState();
+  if(!Array.isArray(s.bodyweights) || !Number.isInteger(index) || index<0 || index>=s.bodyweights.length) return false;
+  s.bodyweights.splice(index,1);
+  s.profile.bodyweight=latestUsableBodyweight(s,Date.now());
+  saveState();return true;
+}
 function deleteBodyweight(id){
-  const s = getState();
-  s.bodyweights = (s.bodyweights || []).filter(b => b.id !== id);
-  s.profile.bodyweight = s.bodyweights.length ? s.bodyweights[s.bodyweights.length - 1].w : null;
-  saveState();
+  const s=getState(), index=Array.isArray(s.bodyweights) ? s.bodyweights.findIndex(b=>b && b.id===id) : -1;
+  return deleteBodyweightAt(index);
 }
 
 /* ---------- history access ---------- */
@@ -484,38 +851,50 @@ function deleteBodyweight(id){
    exercise used to crash every screen that reads the log: `isSetComplete` was
    called with `undefined` and took the whole render with it. The record is kept
    as it is; it simply has nothing to plot. */
-function exerciseHistory(exId){
-  const s = getState();
-  const ex = EX_BY_ID[exId];
+function exerciseHistory(exId, state, until){
+  const s = state || getState(), at = Number.isFinite(until) ? until : Date.now();
+  const ex = typeof exId==='string' && Object.prototype.hasOwnProperty.call(EX_BY_ID,exId) ? EX_BY_ID[exId] : null;
   if(!ex) return [];
   const rows = [];
-  s.sessions.forEach(sess => {
-    (sess.exercises||[]).forEach(e => {
-      if(e.id !== exId) return;
-      const done = (e.sets||[]).filter(x => x && !x.skipped && isSetComplete(x, ex));
-      if(done.length) rows.push({ date: sess.date, sessionId: sess.id, sets: done });
+  (Array.isArray(s.sessions) ? s.sessions : []).forEach(sess => {
+    const date = sess && num(sess.date);
+    if(date === null || date <= 0 || date > at) return;
+    (Array.isArray(sess.exercises) ? sess.exercises : []).forEach(e => {
+      if(!e || e.id !== exId) return;
+      const done = loggedSets(Array.isArray(e.sets) ? e.sets : []).filter(x => isSetComplete(x, ex));
+      if(done.length){
+        /* New workouts save the intended set count with this exercise. Old or
+           imported logs may not: do not infer a prescription from the result. */
+        const n = e.plan && e.plan.sets;
+        const plannedSets = Number.isInteger(n) && n > 0 ? n : null;
+        rows.push({ date: date, sessionId: sess.id, sets: done, plannedSets: plannedSets,
+          unitOK:sessionLoadMatches(sess,s.profile && s.profile.unit,true), unitAssumed:sess.loadUnit==null });
+      }
     });
   });
   return rows.sort((a,b)=>a.date-b.date);
 }
 
 /* Last time each muscle was directly trained, derived from the log. */
-function lastTrainedByMuscle(){
-  const s = getState();
+function lastTrainedByMuscle(state, before){
+  const s = state || getState();
   const out = {};
-  s.sessions.forEach(sess => {
-    (sess.exercises||[]).forEach(e => {
-      const ex = EX_BY_ID[e.id]; if(!ex) return;
-      const done = workingSets(e.sets);
+  (Array.isArray(s.sessions) ? s.sessions : []).forEach(sess => {
+    const date = sess && num(sess.date);
+    if(date === null || date <= 0 || (before !== undefined && date > before)) return;
+    (Array.isArray(sess.exercises) ? sess.exercises : []).forEach(e => {
+      const ex = e && typeof e.id==='string' && Object.prototype.hasOwnProperty.call(EX_BY_ID,e.id) ? EX_BY_ID[e.id] : null;
+      if(!ex) return;
+      const done = workingSets(Array.isArray(e.sets) ? e.sets : []).filter(x => isSetComplete(x, ex));
       if(!done.length) return;
       /* Weighted SET COUNT, not load volume. Load volume is meaningless for
          holds and carries and is zero for unweighted bodyweight work, which
          used to make bodyweight training look like no training at all. */
       ex.m.forEach(([m,w]) => {
         const stim = done.length * w;
-        if(!out[m] || sess.date > out[m].date){
-          out[m] = { date: sess.date, stimulus: stim, exId: e.id };
-        } else if (sess.date === out[m].date) {
+        if(!out[m] || date > out[m].date){
+          out[m] = { date: date, stimulus: stim, exId: e.id };
+        } else if (date === out[m].date) {
           out[m].stimulus += stim;
         }
       });

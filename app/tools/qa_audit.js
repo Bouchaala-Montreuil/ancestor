@@ -76,9 +76,28 @@ group('A. Dashboard');
   const sb = d.querySelector('#screenBody');
   const T = sb.textContent;
 
-  (T.includes('TRAIN')||T.includes('MODIFY')||T.includes('REST'))
-    ? ok('a recommendation is displayed') : issue({severity:'Critical',screen:'Today',
-      title:'No recommendation rendered on the dashboard',detail:'none of TRAIN/MODIFY/REST found'});
+  const next = w.nextSession(w.getState(),Date.now());
+  const decision = next ? w.decidePlan(w.getState(),next.session,Date.now()) : w.decide(w.getState(),[],Date.now());
+  const label = d.querySelector('.decision .dec-state');
+  (label && label.textContent === w.t('decision.'+w.displayState(decision.state)))
+    ? ok('the engine verdict is displayed, including unknown when information is missing')
+    : issue({severity:'Critical',screen:'Today',title:'Dashboard verdict differs from the engine',detail:label && label.textContent});
+  (decision.state !== 'unknown' || (decision.ratio === null && !d.querySelector('.decision .readiness').textContent.includes('%')))
+    ? ok('unknown readiness has no invented percentage')
+    : issue({severity:'Critical',screen:'Today',title:'Unknown readiness displays a fabricated percentage'});
+  {
+    const real = boot(), now = Date.now(); completeOnboarding(real.w,real.d);
+    const s = real.w.getState();
+    s.plan = {restSec:120,sessions:[{id:'A',name:'Upper',focus:['chest'],
+      exercises:[{id:'bb-bench',sets:3,reps:[6,10],rir:2}]}]};
+    s.sessions = [{id:'qa-observed',date:now-30*86400000,exercises:[{id:'bb-bench',sets:[{w:50,r:8}]}]}];
+    real.w.saveState(); real.w.go('home');
+    const known=real.w.decidePlan(s,s.plan.sessions[0],now);
+    const knownLabel=real.d.querySelector('.decision .dec-state');
+    (known.state === 'train' && knownLabel && knownLabel.textContent === real.w.t('decision.train'))
+      ? ok('relevant recorded history still produces and displays a real TRAIN verdict')
+      : issue({severity:'Critical',screen:'Today',title:'A known-history verdict is missing or inconsistent'});
+  }
 
   d.querySelector('.decision') ? ok('decision panel present')
     : issue({severity:'Critical',screen:'Today',title:'Decision panel missing'});

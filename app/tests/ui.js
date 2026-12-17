@@ -145,17 +145,22 @@ chk('step 6 — availability', txt().includes('How many days a week'));
 w.setP('daysPerWeek',3); w.setP('sessionMinutes',50); w.onbNext();
 chk('step 7 — shifts', txt().includes('Do you work shifts'));
 w.setP('shiftType','night');
-d.querySelector('#sh_s').value = '19:00';
-d.querySelector('#sh_e').value = '07:00';
-w.addShiftFromOnb();
-chk('a 19:00→07:00 shift is accepted', w.getState().shifts.length === 1);
+chk('shift onboarding starts with no invented dates', !d.querySelector('#sh_s').value && !d.querySelector('#sh_e').value && !w.getState().shifts.length);
+d.querySelector('#sh_s').value = '2026-10-21T19:00';
+d.querySelector('#sh_e').value = '2026-10-22T07:00';
+w.syncShiftPreview(); w.addShiftFromOnb();
+chk('an explicitly dated 19:00→07:00 shift is accepted', w.getState().shifts.length === 1 && w.getState().shifts[0].start === '2026-10-21T19:00');
 chk('a 12 h night shift is stored correctly',
     Math.abs(w.shiftHours(w.getState().shifts[0]) - 12) < 0.01,
     w.shiftHours(w.getState().shifts[0]) + ' h');
 chk('midnight crossing is disclosed in the UI', txt().includes('midnight'));
 w.onbNext();
 chk('step 8 — sleep', txt().includes('How much sleep'));
-w.setP('sleepHours',6); w.setP('sleepVariability',3); w.setP('usualWake',16);
+chk('the default sleep amount is not an answer', d.querySelector('#onb_slp').disabled && !w.getState().profile.sleepBaselineEnabled && w.getState().sleep.length === 0);
+d.querySelector('[data-act="toggleSleepBaseline"]').dispatchEvent(new w.MouseEvent('click',{bubbles:true}));
+const usual = d.querySelector('#onb_slp'); usual.value = '6'; usual.dispatchEvent(new w.Event('input',{bubbles:true}));
+chk('the opted-in onboarding slider saves the selected value', w.getState().profile.sleepHours === 6 && w.getState().profile.sleepBaselineEnabled && d.querySelector('#onb_slp_value .num').textContent === '6');
+d.querySelector('#onb_wake').value = '16:00'; d.querySelector('#onb_wake').dispatchEvent(new w.Event('input',{bubbles:true}));
 w.onbNext();
 chk('step 9 — training style', txt().includes('Which training style'));
 chk('no style is presented as universally optimal',
@@ -171,10 +176,10 @@ chk('onboarding completes and a plan is generated',
     !!w.getState().plan && w.getState().plan.sessions.length === 3,
     w.getState().plan.sessions.length + ' sessions');
 chk('nav becomes visible', $('#nav').style.display !== 'none');
-chk('four primary destinations', $$('#nav button').length === 4,
+chk('five primary destinations', $$('#nav button').length === 5,
     $$('#nav button').map(b => b.textContent.trim()).join(' / '));
 chk('and nothing else is in the bar', $$('#nav button').every(b =>
-    ['home','session','progress','profile'].indexOf(b.getAttribute('data-nav')) >= 0));
+    ['home','session','progress','library','profile'].indexOf(b.getAttribute('data-nav')) >= 0));
 
 /* The masthead is static markup, so a language control could only come back by
    being injected per screen: assert every destination, not just the one the
@@ -196,9 +201,15 @@ chk('and nothing else is in the bar', $$('#nav button').every(b =>
 group('2. Today — decision, anatomy, performance');
 w.go('home');
 chk('decision panel rendered', !!$('.decision'));
-chk('a TRAIN / MODIFY / REST state is shown',
-    ['TRAIN','MODIFY','REST'].some(s => txt().includes(s)),
-    ['TRAIN','MODIFY','REST'].filter(s => txt().includes(s)).join(','));
+{
+  const now = Date.now(), next = w.nextSession(w.getState(), now);
+  const decision = w.decide(w.getState(), next ? next.session.exercises.map(e=>e.id) : [], now);
+  const expected = w.t('decision.' + w.displayState(decision.state));
+  const actual = $('.decision .dec-state').textContent;
+  chk('the rendered verdict matches the engine, including an explicit unknown state', actual === expected, actual);
+  chk('an unknown verdict cannot display a fabricated readiness percentage',
+      decision.state !== 'unknown' || !$('.decision .readiness').textContent.includes('%'));
+}
 chk('the reason is stated, not just the label', $$('.factor').length > 0,
     $$('.factor').length + ' factors');
 chk('readiness meter present', !!$('.readiness'));
@@ -356,7 +367,7 @@ group('8. Editing the schedule and declared sleep');
 {
   w2.openSheet('sleep');
   const sl_s = d2.querySelector('#sl_s'), sl_e = d2.querySelector('#sl_e');
-  chk('sleep sheet opens with pre-filled fields', !!sl_s && !!sl_e);
+  chk('sleep sheet opens with empty dates and no invented rating', !!sl_s && !!sl_e && !sl_s.value && !sl_e.value && !d2.querySelector('#sl_q .on'));
   sl_s.value = '2026-10-21T09:00'; sl_e.value = '2026-10-21T15:00';   // daytime sleep
   w2.saveSleep();
   chk('daytime sleep accepted (night worker)', w2.getState().sleep.length === 1);
@@ -412,7 +423,7 @@ group('10. Export, erase and error handling');
   d2.createElement = orig;
   chk('export triggers a download', clicked);
 
-  w2.doErase();
+  w2.doErase(); w2.advanceErase(); w2.confirmErase();
   chk('erase clears storage', w2.localStorage.getItem('ancestor.state.v1') === null);
   /* Erase is a factory reset, so what comes back is a FIRST launch — which, since
      this pass, is the language question before the privacy one. */
@@ -864,8 +875,9 @@ group('19. Today answers three questions, not nine');
       h3s.filter(h => h2s.some(b => b.textContent.trim() === h.textContent.trim())).length === 0,
       h3s.map(h => h.textContent.trim()).join(' · '));
   chk('every band heading is inside a column, not orphaned at the end',
-      h2s.every(h => h.parentElement &&
-        h.parentElement.classList.contains('bento-col')));
+      h2s.every(h => !!h.closest('.bento-col')));
+  chk('week and understand are closed but clearly named at first',
+      h2s.slice(1).every(h => h.closest('details') && !h.closest('details').open));
   chk('the band heading is not a link and has no control in it',
       h2s.every(h => h.querySelectorAll('button,a').length === 0));
   /* the outline order matches reading order: Today before This week before Understand */
@@ -1738,11 +1750,20 @@ group('31. Every action named in the app resolves to a registered one');
   /* Views, then the surfaces that are not views. */
   ['home','session','body','progress','profile','science'].forEach(v => { w.go(v); scan(); });
   w.go('body'); w.selectMuscle('chest'); scan();
+  /* jsdom cannot mount WebGL, so inspect the generated toolbar independently;
+     otherwise every 3D control can be missing from the action table unnoticed. */
+  const labProbe = d.createElement('div');
+  labProbe.innerHTML = w.labControlsHtml();
+  labProbe.querySelectorAll('[data-act],[data-in]').forEach(el => {
+    const n = el.getAttribute('data-act') || el.getAttribute('data-in');
+    if(n) seen[n] = (seen[n] || 0) + 1;
+  });
   ['sleep','shift','feel','bw'].forEach(k => { w.openSheet(k); scan(); w.closeSheet(); });
   w.openWhy('decision'); scan(); w.closeSheet();
   w.go('science'); w.openLesson('muscle-growth'); scan(); w.backToScience();
   w.openModule('stimulus'); scan(); w.closeModule();
   w.go('session'); w.openExerciseLibrary(); scan();
+  w.openExerciseDetail('bb-bench'); scan(); w.closeSheet();
   if(w.SCREENS && typeof w.go === 'function'){ w.go('home'); }
   w.go('home'); w.openWhy('decision'); scan(); w.closeSheet();
 
@@ -1764,6 +1785,9 @@ group('31. Every action named in the app resolves to a registered one');
   while((m = grab.exec(src))) named.add(m[1]);
   const grab2 = /actAttr\('([a-z][\w$]*)'/g;
   while((m = grab2.exec(src))) named.add(m[1]);
+  /* The anatomy toolbar passes its action name through btn() to actAttr(). */
+  const grab3 = /btn\('[^']*','[^']*','([a-z][\w$]*)'/g;
+  while((m = grab3.exec(src))) named.add(m[1]);
   const unused = Object.keys(w.ACTS).filter(n => !named.has(n));
   chk('and no registered action is dead code', unused.length === 0,
       unused.length ? 'never named in markup: ' + unused.join(', ')

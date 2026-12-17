@@ -132,18 +132,39 @@ function exLogSpec(ex){
 
 function isUnilateral(ex){ return UNILATERAL.indexOf(ex && ex.id) >= 0; }
 
+/* A pair is usable only when both stored values and the conservative summary
+   agree. This validates values, not how they were obtained: older records may
+   contain prefilled or hidden values even when split logging was turned off. */
+function explicitSidePair(set, ex){
+  if(!set || !isUnilateral(ex)) return null;
+  const spec = exLogSpec(ex), key = spec.hasReps ? 'r' : spec.axis === 'time' ? 't' : null;
+  if(!key) return null;
+  const read = value => {
+    if(typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return null;
+    const n = Number(value);
+    return Number.isFinite(n) && n > 0 && (key !== 'r' || Number.isSafeInteger(n)) ? n : null;
+  };
+  if(!Object.prototype.hasOwnProperty.call(set,key+'L') || !Object.prototype.hasOwnProperty.call(set,key+'R')) return null;
+  const left = read(set[key+'L']), right = read(set[key+'R']), summary = read(set[key]);
+  return left !== null && right !== null && summary === Math.min(left,right)
+    ? {key:key, left:left, right:right} : null;
+}
+
 /* ------------------------------------------------------------ target range
-   Repetitions are only one possible target. A hold is targeted in seconds, a
-   carry in metres. `reps` is NOT reused for those: a second is not a
-   repetition and a metre is not a repetition, and reusing the field is what
-   made the app ask for "20-60 reps" of a dead hang.
+   The saved plan uses the legacy `reps` field for all three kinds of target.
+   The exercise mode determines whether those numbers are reps, seconds or
+   metres; never apply another exercise's repetition goal to a hold or carry.
    Returns { lo, hi, unit } where unit is 'reps' | 'time' | 'distance'. */
-function exTargetRange(ex){
+function exTargetRange(ex, plan){
   if(!ex) return { lo:8, hi:12, unit:'reps' };
   const mode = exMode(ex);
-  if(mode === 'timed')    return { lo:(ex.hold || ex.reps)[0],  hi:(ex.hold || ex.reps)[1],  unit:'time' };
-  if(mode === 'distance') return { lo:(ex.dist || ex.reps)[0],  hi:(ex.dist || ex.reps)[1],  unit:'distance' };
-  return { lo:ex.reps[0], hi:ex.reps[1], unit:'reps' };
+  const kind = mode === 'timed' ? 'time' : mode === 'distance' ? 'distance' : 'reps';
+  const r = plan && plan.reps;
+  if(plan && (plan.id === ex.id || (kind === 'reps' && !plan.id)) && Array.isArray(r) && r.length >= 2 &&
+     Number.isFinite(r[0]) && Number.isFinite(r[1]) && r[0] > 0 && r[1] >= r[0])
+    return {lo:r[0], hi:r[1], unit:kind};
+  const fallback = kind === 'time' ? (ex.hold || ex.reps) : kind === 'distance' ? (ex.dist || ex.reps) : ex.reps;
+  return {lo:fallback[0], hi:fallback[1], unit:kind};
 }
 
 /* A blank record for this exercise, with every field the mode requires. */
@@ -153,14 +174,49 @@ function blankSet(){
 
 /* -------------------------------------------------------------- reading */
 function num(v){
-  if(v === null || v === undefined || v === '') return null;
-  const n = +v;
-  return isFinite(n) ? n : null;
+  if(v === null || v === undefined || v === '' ||
+     (typeof v !== 'number' && typeof v !== 'string') ||
+     (typeof v === 'string' && !v.trim())) return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
 }
 
+/* A saved legacy set may omit the commit marker; an explicit false or a
+   malformed flag is not evidence of performed work. Keep isSetComplete
+   independent of this check so an editable live draft can still be logged. */
+function recordedSetFlags(set){
+  return !!(set && typeof set==='object' && !Array.isArray(set) &&
+    ['skipped','warmup','committed'].every(k=>set[k]==null || typeof set[k]==='boolean') &&
+    !set.skipped && set.committed!==false);
+}
 /* Sets that were actually performed. Warm-ups are logged but never counted. */
-function loggedSets(sets){ return (sets||[]).filter(s => s && !s.skipped); }
-function workingSets(sets){ return (sets||[]).filter(s => s && !s.skipped && !s.warmup); }
+function loggedSets(sets){ return (sets||[]).filter(recordedSetFlags); }
+function workingSets(sets){ return loggedSets(sets).filter(s=>!s.warmup); }
+/* A conflicting saved unit can mean either a genuine mixed-unit import or an
+   obsolete marker left by an earlier release's unit switch. Do not guess. A
+   missing legacy marker remains a disclosed current-profile-unit assumption in
+   older progression views; stricter prospective studies pass allowLegacy=false. */
+function sessionLoadMatches(session,unit,allowLegacy){
+  if(!session || !['kg','lb'].includes(unit) ||
+     (session.unitUncertain!=null && session.unitUncertain!==false)) return false;
+  return session.loadUnit===unit || (allowLegacy===true && session.loadUnit==null);
+}
+function bodyweightUnitMatches(record,unit,allowLegacy){
+  if(!record || !['kg','lb'].includes(unit) ||
+     (record.unitUncertain!=null && record.unitUncertain!==false)) return false;
+  return record.unit===unit || (allowLegacy===true && record.unit==null);
+}
+function exerciseUsesRecordedLoad(ex,sets){
+  if(!ex) return false;
+  const spec=exLogSpec(ex);
+  if(spec.hasAssist || (spec.hasLoad && spec.loadRole==='external')) return true;
+  return spec.hasLoad && Array.isArray(sets) && sets.some(s=>{
+    const w=s && num(s.w); return w!==null && w!==0;
+  });
+}
+function historyLoadUsable(row,ex){
+  return !!row && (!exerciseUsesRecordedLoad(ex,row.sets) || row.unitOK!==false);
+}
 function countedSets(sets, ex){
   // timed and distance work has no meaningful "set" concept for volume review:
   // one logged entry is one effort. Everything else counts working sets only.
@@ -169,10 +225,21 @@ function countedSets(sets, ex){
   return workingSets(sets);
 }
 
+/* Optional numeric inputs must be either blank or valid non-negative values. */
+function invalidSetNumbers(set, spec){
+  const bad = k => set[k] !== '' && set[k] !== null && set[k] !== undefined &&
+    (num(set[k]) === null || num(set[k]) < 0);
+  return (spec.hasAssist && bad('a')) || (spec.hasLoad && bad('w')) || bad('rir');
+}
+
 /* Is this set ready to be logged? Mode decides, not the screen. */
 function isSetComplete(set, ex){
   if(!set || set.skipped) return false;
   const spec = exLogSpec(ex);
+  if(invalidSetNumbers(set, spec)) return false;
+  /* In the live split editor, both visible sides must agree with the summary.
+     Saved legacy sets have no lrSplit flag and keep their prior interpretation. */
+  if(set.lrSplit === true && spec.unilateral && !explicitSidePair(set,ex)) return false;
   if(spec.hasReps   && !(num(set.r) > 0)) return false;
   if(spec.hasTime   && spec.fields.some(f => f.key === 'time')     && !(num(set.t) > 0)) return false;
   if(spec.hasDistance && spec.fields.some(f => f.key === 'distance') && !(num(set.d) > 0)) return false;
@@ -182,14 +249,32 @@ function isSetComplete(set, ex){
   return true;
 }
 
+/* A recognised completed entry, including a warm-up, is a recorded workout;
+   an empty shell or an unrecognised movement alone cannot establish one. */
+function intelligenceRecordedSession(session){
+  return (session && Array.isArray(session.exercises) ? session.exercises : []).some(row => {
+    const ex = row && typeof row.id==='string' && Object.prototype.hasOwnProperty.call(EX_BY_ID,row.id) ? EX_BY_ID[row.id] : null;
+    return ex && Array.isArray(row.sets) && row.sets.some(st=>recordedSetFlags(st) && isSetComplete(st,ex));
+  });
+}
+function intelligenceRecordedSessions(state, now){
+  const at=Number.isFinite(now) ? now : Date.now();
+  return (state.sessions || []).filter(x=>x && Number.isFinite(+x.date) && +x.date>0 && +x.date<=at && intelligenceRecordedSession(x));
+}
+
 /* Which field is missing — used to explain a refusal instead of just failing. */
 function missingFields(set, ex){
   const out = [];
   const spec = exLogSpec(ex);
+  if(invalidSetNumbers(set, spec)) out.push('invalidNonnegative');
   if(spec.hasReps && spec.fields.some(f => f.key === 'reps') && !(num(set.r) > 0)) out.push('reps');
   if(spec.fields.some(f => f.key === 'time') && !(num(set.t) > 0)) out.push('time');
   if(spec.fields.some(f => f.key === 'distance') && !(num(set.d) > 0)) out.push('distance');
   if(spec.fields.some(f => f.key === 'load') && num(set.w) === null) out.push(spec.loadRole);
+  if(set.lrSplit === true && spec.unilateral && !explicitSidePair(set,ex)){
+    const key = spec.hasReps ? 'reps' : 'time';
+    if(!out.includes(key)) out.push(key);
+  }
   return out;
 }
 
@@ -241,51 +326,83 @@ function setMetrics(set, ex, profile){
       m.basis = 'time';
     }
   } else if(spec.loadRole === 'assist'){
-    // Assistance is not lifted. The rank rewards LESS assistance, then more reps.
-    if(m.reps !== null && m.reps > 0){
-      m.score = m.reps * 1000 - (m.assistance || 0);
-      m.basis = 'assist';
-    }
+    /* Repetitions are the numeric trend axis; exact ranking also considers
+       assistance below. Never mix pounds or kilograms into a rep count. */
+    if(m.reps !== null && m.reps > 0){ m.score = m.reps; m.basis = 'assist'; }
   }
 
   if(spec.axis === 'time' && m.seconds !== null && (m.basis === null || m.basis === 'time')){
-    m.score = m.seconds; m.basis = 'time';
-    if(m.load !== null && m.load > 0){                 // weighted hold: load breaks ties
-      m.score = m.seconds + m.load;
-      m.basis = 'timeLoad';
-    }
+    m.score = m.seconds;
+    m.basis = m.load !== null && m.load > 0 ? 'timeLoad' : 'time';
   }
   if(spec.axis === 'distance' && m.distance !== null){
-    m.volume = (m.load !== null && m.load > 0) ? m.load * m.distance : null;
+    /* A distance multiplied by load is not load × repetitions. Keep it out of
+       set-volume totals and leave the distance itself on its own chart axis. */
+    m.volume = null;
     m.score = m.distance;
     m.basis = 'distance';
   }
   return m;
 }
 
-/* Best comparable effort in a list of sets, or null. */
+/* Compare actual axes rather than adding kilograms to seconds or reps.
+   An unrecorded assistance amount is not zero and cannot be compared with a
+   recorded amount. Both absent can still be compared by repetitions. */
+function compareSetMetrics(a, b, ex){
+  if(!a || !b || a.score === null || b.score === null) return null;
+  const axis = exLogSpec(ex).axis;
+  if(axis === 'time') return Math.sign(a.seconds-b.seconds) || Math.sign((a.load||0)-(b.load||0));
+  if(axis === 'assist'){
+    if((a.assistance === null) !== (b.assistance === null)) return null;
+    return (a.assistance === null ? 0 : Math.sign(b.assistance-a.assistance)) || Math.sign(a.reps-b.reps);
+  }
+  return Math.sign(a.score-b.score);
+}
+/* Best comparable effort in a list of sets, or null if contexts are mixed. */
 function bestSetScore(sets, ex, profile){
-  let best = null, bs = null;
+  let best = null, incompatible = false;
   (sets||[]).forEach(s => {
-    if(!s || s.skipped || s.warmup) return;
+    if(!recordedSetFlags(s) || s.warmup || !isSetComplete(s, ex)) return;
     const m = setMetrics(s, ex, profile);
     if(m.score === null) return;
-    if(best === null || m.score > best){ best = m.score; bs = s; }
+    if(!best){ best = {set:s, score:m.score, metrics:m}; return; }
+    const order = compareSetMetrics(m, best.metrics, ex);
+    if(order === null) incompatible = true;
+    else if(order > 0) best = {set:s, score:m.score, metrics:m};
   });
-  return bs ? { set: bs, score: best, metrics: setMetrics(bs, ex, profile) } : null;
+  return incompatible ? null : best;
+}
+/* Percentages of reps or seconds are useful only with a comparable amount of
+   assistance or added hold load. An unknown assistance is not a fixed amount. */
+function comparableScores(rows, ex, profile){
+  if((rows||[]).some(h=>!historyLoadUsable(h,ex))) return null;
+  const best = (rows||[]).map(h => bestSetScore(workingSets(h.sets), ex, profile));
+  if(!best.length || best.some(b => !b)) return null;
+  const axis = exLogSpec(ex).axis;
+  if(axis === 'assist'){
+    const help = best[0].metrics.assistance;
+    if(help === null || best.some(b => b.metrics.assistance !== help)) return null;
+  }
+  if(axis === 'time'){
+    const load = best[0].metrics.load || 0;
+    if(best.some(b => (b.metrics.load||0) !== load)) return null;
+  }
+  return best.map(b => b.score);
 }
 
 /* Load-volume for a whole set list. Returns null when the exercise has no
    meaningful load volume at all (holds, carries, unweighted bodyweight
    without a recorded bodyweight) so callers can say "not applicable". */
 function setsVolume(sets, ex, profile){
-  let total = null;
-  countedSets(sets, ex).forEach(s => {
+  if(!ex) return null;
+  let total = 0, any = false, unknown = false;
+  workingSets(sets).filter(s=>isSetComplete(s,ex)).forEach(s => {
     const m = setMetrics(s, ex, profile);
-    if(m.volume === null) return;
-    total = (total === null ? 0 : total) + m.volume;
+    if(m.volume === null) unknown = true;
+    else { any = true; total += m.volume; }
   });
-  return total;
+  /* A total is not known if even one completed working set lacks load volume. */
+  return any && !unknown ? total : null;
 }
 
 /* ---------------------------------------------------------- presentation */
@@ -299,16 +416,17 @@ function formatSet(set, ex, profile){
   const unit = (profile && profile.unit) || 'kg';
   const m = setMetrics(set, ex, profile);
   const bits = [];
-  if(spec.hasAssist && m.assistance !== null) bits.push('−' + fmtLoad(m.assistance, unit) + ' ' + t('log.assistShort'));
+  if(spec.hasAssist && m.assistance !== null) bits.push((m.assistance > 0 ? '−' : '') + fmtLoad(m.assistance, unit) + ' ' + t('log.assistShort'));
   else if(m.load !== null && m.load > 0 && spec.loadRole === 'added') bits.push('+' + fmtLoad(m.load, unit));
   else if(m.load !== null && spec.loadRole !== 'added') bits.push(fmtLoad(m.load, unit));
-  if(set.rL != null && set.rR != null && set.rL !== '' && set.rR !== '' && +set.rL !== +set.rR){
-    bits.push('L ' + (+set.rL) + ' / R ' + (+set.rR) + ' ' + t('log.repsShort'));
+  const pair = set.sideCapture === 'edited-summary' ? null : explicitSidePair(set,ex);
+  if(pair && pair.key === 'r' && pair.left !== pair.right){
+    bits.push('L ' + pair.left + ' / R ' + pair.right + ' ' + t('log.repsShort'));
   } else if(m.reps !== null){
     bits.push(m.reps + ' ' + t('log.repsShort'));
   }
-  if(set.tL != null && set.tR != null && set.tL !== '' && set.tR !== '' && +set.tL !== +set.tR){
-    bits.push('L ' + formatDuration(+set.tL) + ' / R ' + formatDuration(+set.tR));
+  if(pair && pair.key === 't' && pair.left !== pair.right){
+    bits.push('L ' + formatDuration(pair.left) + ' / R ' + formatDuration(pair.right));
   } else if(m.seconds !== null){
     bits.push(formatDuration(m.seconds));
   }
@@ -343,9 +461,10 @@ function fromDisplayDistance(v, unit){ return unit === 'lb' ? v / FT_PER_M : v; 
 function previousPerformance(state, exId, before){
   const s = getState ? (state || getState()) : state;
   const ex = EX_BY_ID[exId];
-  const rows = exerciseHistory(exId).filter(h => (before === undefined || h.date < before));
+  const rows = exerciseHistory(exId, s).filter(h => (before === undefined || h.date < before));
   if(!rows.length || !ex) return null;
   const row = rows[rows.length-1];
+  if(!historyLoadUsable(row,ex)) return null;
   const best = bestSetScore(row.sets, ex, s.profile);
   return {
     date: row.date,
@@ -380,7 +499,12 @@ function recordKind(state, exId, sets, opts){
   const ex = EX_BY_ID[exId];
   if(!ex) return 'none';
   const o = opts || {};
-  let hist = exerciseHistory(exId);
+  let hist = exerciseHistory(exId, state);
+  /* Neither an uncertain current row nor uncertain earlier work can prove an
+     all-time record. Do not silently relabel or skip that work. */
+  const current=o.excludeRow ? hist.filter(h=>h.date===o.excludeRow.date) :
+    o.excludeSessionId ? hist.filter(h=>h.sessionId===o.excludeSessionId) : hist.slice(-1);
+  if(current.some(h=>!historyLoadUsable(h,ex))) return 'none';
   if(o.excludeSessionId) hist = hist.filter(h => h.sessionId !== o.excludeSessionId);
   if(o.excludeRow){
     /* "Was that row a record when it was logged?" means: strictly earlier rows
@@ -391,17 +515,19 @@ function recordKind(state, exId, sets, opts){
     hist = hist.filter(h => h.date < row.date);
   }
   const cur = bestSetScore(workingSets(sets), ex, (state && state.profile) || null);
-  if(!cur) return 'none';
+  if(!cur || (exLogSpec(ex).axis === 'assist' && cur.metrics.assistance === null)) return 'none';
   /* When the row was taken out, everything left is "before". When it was not,
      the newest entry in the history is the row itself and is dropped. */
   const before = o.excludeRow ? hist : hist.slice(0, -1);
+  if(before.some(h=>!historyLoadUsable(h,ex))) return 'none';
   if(!before.length) return 'baseline';
-  const prev = before.reduce((a, h) => {
+  for(const h of before){
     const b = bestSetScore(workingSets(h.sets), ex, (state && state.profile) || null);
-    return b && b.score > a ? b.score : a;
-  }, -Infinity);
-  if(!isFinite(prev)) return 'baseline';
-  return cur.score > prev ? 'pr' : 'none';
+    const order = b ? compareSetMetrics(cur.metrics, b.metrics, ex) : null;
+    /* An unknown amount of help is not evidence of a record. */
+    if(order === null || order <= 0) return 'none';
+  }
+  return 'pr';
 }
 
 /* ---------------------------------------------------------------- export */
@@ -410,7 +536,8 @@ if (typeof module !== 'undefined' && module.exports) {
     SET_MODES, MODE_BY_EQUIP, MODE_OVERRIDES, UNILATERAL, SET_FIELDS,
     exMode, exLogSpec, isUnilateral, blankSet, num,
     loggedSets, workingSets, countedSets, isSetComplete, missingFields,
-    bodyweightOf, setMetrics, bestSetScore, setsVolume,
+    sessionLoadMatches, bodyweightUnitMatches, exerciseUsesRecordedLoad, historyLoadUsable,
+    bodyweightOf, setMetrics, compareSetMetrics, bestSetScore, comparableScores, setsVolume,
     formatSet, formatDuration, formatDistance, distanceUnit,
     toDisplayDistance, fromDisplayDistance,
     previousPerformance, recordKind, exTargetRange

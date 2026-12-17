@@ -73,32 +73,67 @@ function convertWeight(w, from, to){
   return (to === 'lb') ? w / KG_PER_LB : w * KG_PER_LB;
 }
 
-/* Converts every stored load when the user changes their unit preference, so
-   the numbers stay truthful rather than merely relabelled. Rounding follows
-   the real increments available in a gym. */
-function convertStateUnits(state, to){
-  const from = state.profile.unit === 'lb' ? 'lb' : 'kg';
-  if(from === to) return false;
+/* Convert recorded load AND assistance without rounding historical data to
+   gym increments. Strings in recoverable workout drafts retain their type;
+   blank, malformed and non-weight fields are left untouched. */
+function convertExerciseWeights(exercises, from, to){
   let touched = 0;
-  state.sessions.forEach(sess => (sess.exercises||[]).forEach(e => (e.sets||[]).forEach(set => {
-    if(set && typeof set.w === 'number' && set.w > 0){
-      const v = convertWeight(set.w, from, to);
-      const step = to === 'lb' ? 5 : 2.5;
-      set.w = Math.round(v/step)*step;
+  (exercises || []).forEach(e => (e.sets || []).forEach(set => {
+    if(!set) return;
+    ['w','a'].forEach(k => {
+      const raw = set[k];
+      if((typeof raw !== 'number' && typeof raw !== 'string') || raw === '' ||
+         (typeof raw === 'string' && !raw.trim()) || !Number.isFinite(+raw)) return;
+      const v = convertWeight(+raw, from, to);
+      set[k] = typeof raw === 'string' ? String(v) : v;
       touched++;
+    });
+  }));
+  return touched;
+}
+function convertStateUnits(state, to){
+  const from = state && state.profile && state.profile.unit;
+  if(!['kg','lb'].includes(from) || !['kg','lb'].includes(to) || from === to) return false;
+  let touched = 0;
+  (state.sessions || []).forEach(sess => {
+    if(!sess) return;
+    /* Before v63 the numbers were converted but a saved session's loadUnit
+       was not. A conflicting marker might be stale or an actual different-unit
+       import: neither interpretation is safe to guess. Preserve the numbers
+       and quarantine that session until the person confirms what they mean. */
+    if((sess.unitUncertain != null && sess.unitUncertain !== false) ||
+       (sess.loadUnit != null && sess.loadUnit !== from)){
+      sess.unitUncertain = true;
+      return;
     }
-  })));
-  if(state.profile && typeof state.profile.bodyweight === 'number' && state.profile.bodyweight > 0){
-    state.profile.bodyweight = Math.round(convertWeight(state.profile.bodyweight, from, to) * 10) / 10;
+    touched += convertExerciseWeights(sess.exercises, from, to);
+    /* A marked matching session remains marked in the destination unit. A
+       legacy unmarked session keeps the historical, disclosed assumption. */
+    if(sess.loadUnit === from) sess.loadUnit = to;
+  });
+  if(typeof state.profile.bodyweight === 'number' && Number.isFinite(state.profile.bodyweight) && state.profile.bodyweight > 0){
+    state.profile.bodyweight = convertWeight(state.profile.bodyweight, from, to);
   }
   (state.bodyweights || []).forEach(b => {
-    if(b && typeof b.w === 'number' && b.w > 0){
-      b.w = Math.round(convertWeight(b.w, from, to) * 10) / 10;
-      touched++;
+    if(b && typeof b.w === 'number' && Number.isFinite(b.w) && b.w > 0){
+      /* An explicit conflicting unit is not evidence that this value is in
+         the profile's old unit. Leave it intact instead of double-converting. */
+      if((b.unitUncertain != null && b.unitUncertain !== false) || (b.unit != null && b.unit !== from)){
+        b.unitUncertain=true; return;
+      }
+      b.w = convertWeight(b.w, from, to); touched++;
+      if(b.unit === from) b.unit = to;  // do not invent provenance for legacy entries
     }
   });
   state.profile.unit = to;
   return touched;
+}
+function convertDraftUnits(draft, to){
+  if(!draft || (draft.loadUnit !== 'kg' && draft.loadUnit !== 'lb') ||
+     (to !== 'kg' && to !== 'lb') || draft.loadUnit === to) return false;
+  convertExerciseWeights(draft.exercises, draft.loadUnit, to);
+  draft.loadUnit = to;
+  return true;
 }
 
 /* -------------------------------------------------------------- coverage */
@@ -143,10 +178,9 @@ function coverage(lang){
   };
 }
 
-/* The other half of the truth: lesson prose, coaching cues and exercise names.
-   The app says in the Science hub that the full lesson text is in English; this
-   is the figure behind that sentence, and it is shown on the language screen so
-   a reader knows what they are choosing before they choose it. */
+/* Measure the configured content prefixes separately from interface keys.
+   Lesson section bodies (sec.*) have their own completeness tests; a key count
+   cannot assess the accuracy or fluency of a translation. */
 function contentCoverage(lang){
   const en = T.en || {};
   const keys = Object.keys(en).filter(k => CONTENT_PREFIXES.some(p => k.indexOf(p) === 0));
@@ -192,6 +226,11 @@ function applyLocale(lang){
     const v = t('a11y.skip');
     if(v && v !== 'a11y.skip') skip.textContent = v;
   }
+  const main = document.getElementById('main');
+  if(main && typeof t === 'function'){
+    const label = t('a11y.main');
+    if(label && label !== 'a11y.main') main.setAttribute('aria-label', label);
+  }
 }
 
 /* A missing translation should be traceable in development but never show a
@@ -204,7 +243,7 @@ function missingKeys(lang){
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = { RTL_LANGS, LOCALE_TAG, LANG_NAME, localeTag, isRTL, langName, langLabel,
-                     formatNumber, formatDate, plural, convertWeight, convertStateUnits,
+                     formatNumber, formatDate, plural, convertWeight, convertExerciseWeights, convertStateUnits, convertDraftUnits,
                      coverage, coverageAll, contentCoverage, isSupported, langStatus, applyLocale, missingKeys,
                      coreKeys, KG_PER_LB };
 }

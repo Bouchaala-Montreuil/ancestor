@@ -200,12 +200,16 @@ group('6. User working night shifts');
       Math.abs(w.shiftHours(w.getState().shifts[0]) - 8) < 0.01,
       w.shiftHours(w.getState().shifts[0]) + ' h');
   w.go('home');
-  const t1 = d.querySelector('#screenBody').textContent;
-  const state = ['TRAIN','MODIFY','REST'].filter(x => t1.indexOf(x) >= 0);
-  chk('a recommendation is produced', state.length > 0, state.join('/'));
+  const next = w.nextSession(w.getState(), Date.now());
+  const verdict = w.decide(w.getState(), next ? next.session.exercises.map(e=>e.id) : [], Date.now());
+  const label = d.querySelector('.decision .dec-state').textContent;
+  chk('the shift worker sees the engine verdict, including an honest unknown when history is absent',
+      label === w.t('decision.' + w.displayState(verdict.state)), label);
   chk('a night shift alone does not force rest',
-      !(state.length === 1 && state[0] === 'REST') || w.getState().sessions.length > 0,
-      state.join('/'));
+      w.displayState(verdict.state) !== 'rest' || w.getState().sessions.length > 0,
+      verdict.state);
+  chk('without relevant training history an unknown verdict has no invented percentage',
+      verdict.state !== 'unknown' || (verdict.ratio === null && !d.querySelector('.decision .readiness').textContent.includes('%')));
   w.openAnalysis();
   chk('the reasoning mentions the declared schedule',
       d.querySelector('.sheet').textContent.length > 50);
@@ -223,8 +227,8 @@ group('7. User navigating with a screen reader');
       (d.querySelector('a.skip-link')||{}).getAttribute('href') === '#screenBody');
   chk('the main region is a landmark',
       (d.querySelector('main')||{}).getAttribute('role') === 'main');
-  chk('the primary navigation is labelled',
-      (d.querySelector('nav')||{}).getAttribute('aria-label') === 'Primary');
+  chk('the primary navigation is labelled in the current language',
+      (d.querySelector('#nav')||{}).getAttribute('aria-label') === w.t('journey.primaryNav'));
   chk('status messages are announced',
       (d.querySelector('#toast')||{}).getAttribute('aria-live') === 'polite');
   w.go('body');
@@ -238,9 +242,14 @@ group('7. User navigating with a screen reader');
       hits.every(h => !h.hasAttribute('tabindex') && !h.hasAttribute('role')));
   const rows = Array.from(d.querySelectorAll('.muscle-list .mrow'));
   chk('the muscle list is the keyboard path', rows.length === 12, rows.length + ' rows');
-  chk('each row names the group and its state',
-      rows.every(r => /,\s/.test(r.getAttribute('aria-label') || '')),
-      (rows[0] || {}).getAttribute ? rows[0].getAttribute('aria-label') : '');
+  const recovery = w.allRecovery(w.getState(), Date.now());
+  chk('each row names the visible group, visible value and actual recovery state',
+      rows.every(row => {
+        const id=row.getAttribute('data-a1'), r=recovery[id], label=row.getAttribute('aria-label') || '';
+        const visible=row.textContent.replace(/\s+/g,' ').trim();
+        const state=r && r.since!==null ? r.state : 'fresh';
+        return !!r && label.includes(visible) && label.includes(w.t('mg.'+id)) && label.includes(w.t('mst.'+state));
+      }), (rows[0] || {}).getAttribute ? rows[0].getAttribute('aria-label') : '');
   chk('and says whether it is the selected one',
       rows.every(r => r.getAttribute('aria-pressed') === 'true' || r.getAttribute('aria-pressed') === 'false'));
   chk('the figure has a text alternative',

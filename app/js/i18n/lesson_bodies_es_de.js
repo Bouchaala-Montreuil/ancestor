@@ -70,7 +70,7 @@ TLES.es = {
 'sec.nutrition.2.h':'El momento es menos dramático de lo que se vende',
 'sec.nutrition.2.b':'La ventana anabólica es más amplia de lo que sugiere el marketing de suplementos. Para la mayoría, la ingesta diaria total importa más que acertar un minuto concreto tras la sesión.',
 'sec.nutrition.3.h':'Esta aplicación no calcula tu dieta',
-'sec.nutrition.3.b':'ANCESTOR no sigue alimentos, no estima tu gasto energético y no genera prescripción nutricional. Si habla de proteína, es educación, no un consejo sobre tu cuerpo.',
+'sec.nutrition.3.b':'ANCESTOR puede guardar los totales diarios opcionales que indiques, pero no registra cada alimento, no estima tu gasto energético ni prescribe una dieta. La información sobre proteínas es educativa, no un consejo personal.',
 /* aging-mobility */
 'sec.aging-mobility.1.h':'La capacidad cambia, la entrenabilidad no desaparece',
 'sec.aging-mobility.1.b':'La fuerza, la potencia y el equilibrio bajan en promedio con la edad, pero el entrenamiento de fuerza sigue siendo eficaz a lo largo de la vida. Lo que cambia es la dosis, la selección de ejercicios y el margen de recuperación; no si el entrenamiento funciona.',
@@ -82,9 +82,9 @@ TLES.es = {
 'sec.training-principles.1.h':'Sobrecarga progresiva, definida',
 'sec.training-principles.1.b':'Para seguir adaptándose, la demanda debe aumentar con el tiempo. Ese aumento puede venir de la carga, las repeticiones, las series, el rango, el control o menos descanso; no solo de añadir discos. La progresión se gana con el rendimiento, no se concede por el tiempo transcurrido.',
 'sec.training-principles.2.h':'Por qué ANCESTOR no añade peso por calendario',
-'sec.training-principles.2.b':'Una regla que dijera pasaron dos semanas, suma 2,5 kg ignora si alcanzaste el objetivo. ANCESTOR sube la carga solo cuando cada serie prescrita llega a la parte alta del rango de repeticiones con el esfuerzo previsto. Si la evidencia no está, la carga se mantiene; si el rendimiento baja dos veces seguidas, retrocede.',
+'sec.training-principles.2.b':'El tiempo por sí solo no justifica aumentar. ANCESTOR exige que las series de trabajo previstas alcancen el máximo del rango actual a un nivel constante y que el RIR registrado cumpla el objetivo. Sin RIR solo usa los resultados. Dos descensos en resultados comparables pueden llevar a un objetivo más fácil.',
 'sec.training-principles.3.h':'El volumen es una variable con contrapartidas',
-'sec.training-principles.3.b':'Volúmenes semanales más altos se asocian con mayor hipertrofia media, con rendimientos decrecientes y un coste de recuperación creciente. ANCESTOR sigue las series semanales por grupo muscular para que los cambios sean visibles y revisables; no declara un óptimo por ti.',
+'sec.training-principles.3.b':'Volúmenes semanales más altos se asocian con mayor hipertrofia media. ANCESTOR sigue las series semanales por grupo muscular para que los cambios sean visibles y revisables; no declara un óptimo por ti.',
 'sec.training-principles.4.h':'La adherencia domina',
 'sec.training-principles.4.b':'El mejor programa es el que se sostiene el tiempo suficiente para importar. Por eso ANCESTOR trata las sesiones perdidas como información y no como fracaso, y por eso la constancia es un objetivo seleccionable.',
 /* scientific-literacy */
@@ -169,7 +169,7 @@ TLDE.de = {
 'sec.nutrition.2.h':'Timing ist weniger dramatisch als vermarktet',
 'sec.nutrition.2.b':'Das anabole Fenster ist weiter als von der Supplementwerbung behauptet. Für die meisten zählt die tägliche Gesamtaufnahme mehr als eine exakte Minute nach der Einheit.',
 'sec.nutrition.3.h':'Diese App berechnet deine Ernährung nicht',
-'sec.nutrition.3.b':'ANCESTOR erfasst keine Lebensmittel, schätzt keinen Energieverbrauch, erstellt keine Ernährungsempfehlung. Wenn sie Protein erwähnt, ist das Bildung, kein Rat zu deinem Körper.',
+'sec.nutrition.3.b':'ANCESTOR kann freiwillig eingegebene Tagessummen speichern, erfasst aber keine einzelnen Lebensmittel, schätzt keinen Energieverbrauch und erstellt keinen Ernährungsplan. Informationen zu Protein sind Bildung, keine persönliche Beratung.',
 /* aging-mobility */
 'sec.aging-mobility.1.h':'Die Kapazität ändert sich, die Trainierbarkeit verschwindet nicht',
 'sec.aging-mobility.1.b':'Kraft, Schnellkraft und Gleichgewicht nehmen im Durchschnitt mit dem Alter ab, aber Krafttraining bleibt über die Lebensspanne wirksam. Was sich ändert, sind Dosis, Übungsauswahl und Erholungsspielraum. Nicht, ob Training wirkt.',
@@ -181,9 +181,9 @@ TLDE.de = {
 'sec.training-principles.1.h':'Progressive Überlastung, definiert',
 'sec.training-principles.1.b':'Damit Anpassung weitergeht, muss die Anforderung über die Zeit steigen. Dieser Anstieg kann aus Last, Wiederholungen, Sätzen, Bewegungsumfang, Kontrolle oder kürzeren Pausen kommen. Nicht nur aus mehr Scheiben. Progression wird durch Leistung verdient, nicht durch verstrichene Zeit gewährt.',
 'sec.training-principles.2.h':'Warum ANCESTOR nicht nach Kalender aufstockt',
-'sec.training-principles.2.b':'Eine Regel "zwei Wochen sind vorbei, addiere 2,5 kg" ignoriert, ob du das Ziel erreicht hast. ANCESTOR erhöht die Last nur, wenn jeder vorgeschriebene Satz die obere Grenze des Wiederholungsbereichs mit der vorgesehenen Anstrengung erreicht. Fehlt die Evidenz, bleibt die Last. Sinkt die Leistung zweimal hintereinander, geht sie zurück.',
+'sec.training-principles.2.b':'Zeit allein verdient keine Steigerung. ANCESTOR verlangt, dass die geplanten Arbeitssätze auf gleichem Niveau das obere Ende des aktuellen Bereichs erreichen und erfasstes RIR das Ziel erfüllt. Ohne RIR zählen nur Satzergebnisse. Zwei Rückgänge vergleichbarer Ergebnisse können zu einem leichteren Ziel führen.',
 'sec.training-principles.3.h':'Volumen ist eine Variable mit Abwägungen',
-'sec.training-principles.3.b':'Höheres Wochenvolumen geht mit größerer durchschnittlicher Hypertrophie einher, mit abnehmendem Ertrag und steigenden Erholungskosten. ANCESTOR erfasst Wochensätze pro Muskelgruppe, damit Veränderungen sichtbar und prüfbar sind. Es erklärt kein Optimum für dich.',
+'sec.training-principles.3.b':'Höheres Wochenvolumen geht mit größerer durchschnittlicher Hypertrophie einher. ANCESTOR erfasst Wochensätze pro Muskelgruppe, damit Veränderungen sichtbar und prüfbar sind. Es erklärt kein Optimum für dich.',
 'sec.training-principles.4.h':'Adhärenz dominiert',
 'sec.training-principles.4.b':'Das beste Programm ist das, das lange genug durchgehalten wird, um zu wirken. Deshalb behandelt ANCESTOR verpasste Einheiten als Information statt als Scheitern. Und deshalb ist Beständigkeit ein wählbares Ziel.',
 /* scientific-literacy */

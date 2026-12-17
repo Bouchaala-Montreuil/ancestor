@@ -7,11 +7,10 @@
 
    HONESTY ABOUT THIS LIBRARY
    --------------------------
-   `identifierVerified` states whether the DOI/PMID was checked against the
-   publisher record. Where it is false, the bibliographic details must be
-   confirmed before publication. Findings summaries reflect the published
-   conclusions as understood at `lastReviewed`; they are summaries, not
-   quotations, and should be read against the source.
+   `identifierVerified` records a DOI/PMID registry check, not an expert or
+   publisher review. Where false, bibliographic details need confirmation.
+   Findings summaries are not quotations and require independent review
+   against the source before publication.
 
    Live literature retrieval is NOT available in this build. This is a
    curated offline snapshot with declared coverage limits.
@@ -22,15 +21,17 @@ const EVIDENCE = [
       "id": "schoenfeld-2016-volume",
       "title": "Dose-response relationship between weekly resistance training volume and increases in muscle mass: a systematic review and meta-analysis",
       "authors": "Schoenfeld BJ, Ogborn D, Krieger JW",
-      "year": 2016,
+      "year": 2017,
       "journal": "Journal of Sports Sciences",
       "type": "meta-analysis",
       "doi": "10.1080/02640414.2016.1210197",
       "url": "https://doi.org/10.1080/02640414.2016.1210197",
       "population": "Healthy adults in resistance-training interventions",
+      "methods": "Systematic review and meta-analysis of weekly resistance-training sets and muscle-mass outcomes.",
+      "sample": "15 studies; 34 groups. Participant total not recorded here.",
       "question": "Does weekly resistance-training volume change the magnitude of muscle-mass gain?",
-      "findings": "A graded dose-response was observed: higher weekly set volumes per muscle group were associated with greater hypertrophy on average, roughly 0.37% per week with <5 sets versus about 0.78% per week with 10+ sets. Effects averaged across studies; individual responses varied widely.",
-      "limitations": "Observational dose-response across trials rather than within-trial randomisation of volume; imprecise volume measures; mostly short-to-medium studies; far fewer data on trained individuals and on very high volumes.",
+      "findings": "Across the studies, higher weekly set volumes were associated with greater muscle growth on average. The association does not predict an individual's growth rate or establish an optimum.",
+      "limitations": "Between-study comparisons can be confounded; volume measures vary; studies were mostly short-to-medium, with fewer data on trained individuals and very high volumes.",
       "relevance": "Supports tracking weekly sets per muscle group and flagging large volume changes for review, rather than assuming one fixed volume is optimal for everyone.",
       "quality": "moderate",
       "lastReviewed": "2026-10-26",
@@ -85,10 +86,12 @@ const EVIDENCE = [
       "doi": "10.1136/bjsports-2017-097608",
       "url": "https://doi.org/10.1136/bjsports-2017-097608",
       "population": "Adults undertaking resistance training",
+      "methods": "Systematic review, meta-analysis and meta-regression of protein supplementation with resistance training.",
+      "sample": "49 studies. Participant total not recorded here.",
       "question": "Does protein supplementation improve strength and hypertrophy, and does it depend on dose, age or training status?",
       "findings": "Protein supplementation produced a modest benefit for lean-mass and strength gains, attenuating with age and with higher baseline intakes. Benefit plateaued around roughly 1.6 g/kg/day of total protein for most people.",
       "limitations": "Self-reported diet; supplementation confounded with total intake; heterogeneous measures.",
-      "relevance": "Nutrition lessons cite intake patterns as general education only. ANCESTOR does not measure intake and does not compute nutrition targets from user data.",
+      "relevance": "Nutrition lessons are general education. Optional daily totals are self-reported, not independently measured, and ANCESTOR does not calculate nutrition targets.",
       "quality": "high",
       "lastReviewed": "2026-10-26",
       "reviewStatus": "reviewed",
@@ -164,7 +167,7 @@ const EVIDENCE = [
       "journal": "Journal of Applied Physiology",
       "type": "narrative-review",
       "doi": "10.1152/japplphysiol.00685.2018",
-      "url": "https://doi.org/10.1152/japplphysiol.00738.2018",
+      "url": "https://doi.org/10.1152/japplphysiol.00685.2018",
       "population": "Human and mechanistic model literature",
       "question": "Which signals initiate hypertrophy after resistance exercise?",
       "findings": "Reviews mechanical tension as a central stimulus with metabolic and damage-related contributors, and stresses that the sensor mechanisms are still being resolved. Explicitly cautions against simplistic single-cause narratives.",
@@ -428,11 +431,11 @@ function libraryStats(){
 }
 
 const EVIDENCE_LIBRARY_NOTE =
-  'Curated offline snapshot. Live literature retrieval is not available in this build, so coverage is partial and biased towards topics already used by ANCESTOR. ' +
-  'All 12 published sources were verified on 2026-10-26 against TWO independent registries, NCBI PubMed and Crossref, and every DOI and PMID matched in both. ' +
-  'Two errors were found and fixed by this process: one wrong DOI, and one record with the wrong journal, year and author list. Two further records are internal ' +
-  'notes rather than published sources and are labelled as such wherever they appear. These registries are not the publishers; for formal citation, check the ' +
-  'publisher record as well.';
+  'Curated offline snapshot; coverage is partial and biased towards topics already used by ANCESTOR. ' +
+  'Identifier checks are not an independent appraisal of the study, its quality, its applicability or the accuracy of these summaries. ' +
+  'The quality and review labels are internal classifications, not professional or clinical review. Sample sizes and methods are incomplete for some records. ' +
+  'Two records are internal notes rather than published studies. Check the original publisher and seek qualified advice where appropriate. ' +
+  'The separate candidate watchlist is not automatically adopted and the optional research monitor is not live in this app.';
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = { EVIDENCE, EVIDENCE_BY_ID, evidence, evidenceFor, evidenceForLesson,

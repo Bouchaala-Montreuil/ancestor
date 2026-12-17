@@ -53,9 +53,9 @@ Screens.module = function(){
 
   /* A lesson replaces the screen rather than sitting inside one, so its title
      is the screen's h1 — the science hub's masthead is not on this page. */
-  let h = '<div class="sect"><h1 class="title">' + esc(t(m.titleKey)) +
+  let h = '<div class="sect sect-wrap"><h1 class="title">' + esc(t(m.titleKey)) +
           '</h1><span class="rule"></span>' +
-          '<span class="aside"><button class="chip sm" data-act="closeModule">' +
+          '<span class="aside"><button class="chip sm chip-keep" data-act="closeModule">' +
           esc(t('sci.backToHub')) + '</button></span></div>';
 
   h += '<p class="body-sm mb-5" style="max-width:64ch">' +
@@ -158,12 +158,13 @@ function modulePersonalNote(m){
            esc(t('modA.personalNote')) + '</span></div>';
     }
   } else if(m.id === 'adaptation-recovery'){
-    const ss = sleepStats(st.sleep, Date.now(), 7);
-    if(ss.avg !== null){
+    const sleep = sleepInput(st, Date.now()), ss = sleep.stats;
+    if(sleep.source === 'logged'){
       h += '<p class="body-sm mb-2">' +
            esc(t('why.dec.sleep', { h: Math.round(ss.avg*10)/10, n: ss.n })) + '</p>';
     } else {
-      h += '<p class="body-sm mb-0">' + esc(t('modC.personalNone')) + '</p>';
+      h += '<p class="body-sm mb-0">' + esc(sleep.source === 'usual'
+        ? t('sleep.usualWarning', {h:sleep.hours}) : t('modC.personalNone')) + '</p>';
     }
   } else {
     const bw = st.profile && st.profile.bodyweight;
@@ -292,7 +293,7 @@ function diagramFor(kind){
       t('modC.s1.title'));
   }
   if(kind === 'volume'){
-    /* dose-response curve with diminishing returns + rising recovery cost */
+    /* Invented curves illustrate a possible trade-off, not measured data. */
     const gain = [], cost = [];
     for(let i=0;i<=16;i++){
       const x = 28 + i * 16.5;
@@ -306,8 +307,9 @@ function diagramFor(kind){
       '<line x1="28" y1="30" x2="28" y2="110" class="d-axis"/>' +
       '<path d="M' + gain.join(' L') + '" class="d-line"/>' +
       '<path d="M' + cost.join(' L') + '" class="d-band-line"/>' +
-      '<text x="160" y="132" class="d-cap" text-anchor="middle">' + esc(t('modC.s2.cap')) + '</text>',
-      t('modC.s2.title'));
+      '<text x="160" y="127" class="d-cap" text-anchor="middle">' + esc(t('sim.illustrative')) + '</text>' +
+      '<text x="160" y="140" class="d-cap" text-anchor="middle">' + esc(t('modC.s2.cap')) + '</text>',
+      t('modC.s2.title') + ' — ' + t('sim.illustrative'));
   }
   if(kind === 'effort'){
     /* RIR 3..0: stimulus plateaus near failure while fatigue spikes at RIR 0 */

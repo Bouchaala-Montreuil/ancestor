@@ -54,6 +54,7 @@ Screens.science = function(){
                     { r: 16, stroke: 3.5, ringKey: 'sci.read', label: t('sci.progress') }) +
        '<span class="meta">' +
        numExpr(read.length + ' / ' + LESSONS.length) + ' ' + esc(t('sci.lessonsDone')) + '</span></div></div>';
+  h += progressGroupNav('science');
 
   /* architectural sub-tabs (keep .chip in classList so automated tab queries match) */
   const TABS = ['lessons','modules','explorers','evidence'];
@@ -74,12 +75,12 @@ Screens.science = function(){
 
   /* achievements — rows with a mark that fills when earned, not pills. Every
      other section in the dossier is numbered; this one was not. */
-  h += '<div class="sect"><h2 class="title">' + esc(t('sci.achievements')) + '</h2><span class="rule"></span></div>';
+  h += journeyFold('science-achievements', t('sci.achievements'), ach.length + ' / ' + ACHIEVEMENTS.length);
   h += '<div class="factors bare">' + ACHIEVEMENTS.map(a => {
       const got = ach.indexOf(a.id) >= 0;
       return '<div class="factor' + (got ? ' up' : ' locked') + '">' +
              '<span class="dot"></span><span class="txt">' + esc(t(a.label)) + '</span></div>';
-    }).join('') + '</div>';
+    }).join('') + '</div></div></details>';
 
   return { html: h };
 };
@@ -112,12 +113,16 @@ function sciLessons(){
      names the field; the placeholder says what to type. */
   h += '<div class="field"><label for="sciSearchInput">' + esc(t('sci.search')) + '</label>' +
        '<input id="sciSearchInput" type="text" value="' + esc(SCI_QUERY) + '" data-in="setSciQuery" data-t1="v" placeholder="' + esc(t('sci.searchHint')) + '"></div>';
-  /* Eleven categories. Wrapped, they were five rows of buttons before the first
-     lesson; as one rail they are one row that scrolls. */
+  /* Categories are optional refinements. The current category is named on
+     the closed row and the choice survives a screen re-render. */
+  const cat = SCIENCE_CATEGORIES.filter(c => c.id === SCI_CAT)[0];
+  h += '<details class="dis science-filters" data-remember="science-filters"><summary>' +
+       '<span class="dis-t">' + esc(t('sci.catLabel')) + '</span>' +
+       (cat ? '<span class="flag sm accent">' + esc(t(cat.label)) + '</span>' : '') + '</summary>';
   h += '<div class="chips rail mb-4" role="group" aria-label="' + esc(t('sci.catLabel')) + '">' +
        '<button class="chip sm ' + (SCI_CAT==='all'?'on':'') + '" data-act="setSciCat" data-a1="all">' + esc(t('sci.all')) + '</button>' +
        SCIENCE_CATEGORIES.map(c => '<button class="chip sm ' + (SCI_CAT===c.id?'on':'') + '" data-act="setSciCat" data-a1="' + c.id + '">' +
-       esc(t(c.label)) + '</button>').join('') + '</div>';
+       esc(t(c.label)) + '</button>').join('') + '</div></details>';
 
   const q = SCI_QUERY.trim().toLowerCase();
   const list = LESSONS.filter(l =>
@@ -149,7 +154,11 @@ function sciLessons(){
   return h;
 }
 function setSciCat(c){ SCI_CAT = c; render(); }
-function setSciQuery(v){ SCI_QUERY = v; render(); }
+function setSciQuery(v){
+  SCI_QUERY = v || ''; render();
+  const inp = document.getElementById('sciSearchInput');
+  if(inp){ inp.focus(); inp.setSelectionRange(SCI_QUERY.length, SCI_QUERY.length); }
+}
 
 /* ======================================================================== */
 /*  LESSON                                                                   */
@@ -294,30 +303,36 @@ function personalBlock(l, state){
           '<span class="hint">' + esc(t('sci.legendObs')) + '</span></div>';
 
   if(l.personal === 'overload'){
-    const exId = (state.sessions[state.sessions.length-1].exercises[0]||{}).id;
-    const hist = exerciseHistory(exId).slice(-3);
+    const latest=state.sessions[state.sessions.length-1], first=latest && Array.isArray(latest.exercises) ? latest.exercises[0] : null;
+    const exId = first && first.id;
+    const hist = exerciseHistory(exId,state).slice(-3);
     h += '<p class="body-sm mb-3">' +
-         esc(t('ex.'+exId)) + '</p>' + dataTable(
+         esc(exId && EX_BY_ID[exId] ? t('ex.'+exId) : t('state.none')) + '</p>' + dataTable(
       [{label:t('progress.date')},{label:t('progress.best')},{label:t('progress.sets'),n:true}],
       hist.map(x => {
-        const pex = EX_BY_ID[exId];
-        const b = pex ? bestSetScore(workingSets(x.sets), pex, state.profile) : null;
+        const pex = EX_BY_ID[exId], usable=pex && historyLoadUsable(x,pex);
+        const b = usable ? bestSetScore(workingSets(x.sets), pex, state.profile) : null;
         return [esc(dateLabel(x.date)),
-                esc(b ? formatSet(b.set, pex, state.profile) : '—'),
+                esc(b ? formatSet(b.set, pex, state.profile) : usable ? '—' : t('intel.unitHistoryWithheld')),
                 workingSets(x.sets).length];
       }), t('sci.legendObs'));
+    if(hist.some(x=>x.unitAssumed && exerciseUsesRecordedLoad(EX_BY_ID[exId],x.sets)))
+      h += '<p class="hint">'+esc(t('intel.unitLegacyAssumed'))+'</p>';
   }
   else if(l.personal === 'volume'){
-    const vol = volumeByMuscle(state, Date.now() - 7*86400000);
+    const now=Date.now(), from=now-7*86400000, vol=muscleVolume(state,from,now);
+    const unclear=intelligenceRecordedSessions(state,now).some(sess=>sess.date>=from && sessionHasUncertainLoads(sess,state));
     h += dataTable(
       [{label:t('body.exercises')},{label:t('progress.volume'),n:true}],
-      MUSCLES.map(m => [esc(t('mg.'+m)), Math.round(vol[m])]), t('sci.legendObs'));
+      MUSCLES.map(m => [esc(t('mg.'+m)), unclear || vol[m].uncounted>0 ? '—' : Math.round(vol[m].load)]), t('sci.legendObs'));
+    if(unclear) h += '<p class="uncertain">'+esc(t('intel.unitVolumeWithheld'))+'</p>';
+    else if(volumePartiallyUnknown(state,from,now)) h += '<p class="hint">'+esc(t('log.volumeNote'))+'</p>';
   }
   else if(l.personal === 'recovery'){
-    const ss = sleepStats(state.sleep, Date.now(), 7);
-    h += ss.avg !== null
-      ? '<p class="body-sm">' + esc(t('why.dec.sleep', { h: Math.round(ss.avg*10)/10, n: ss.n })) + '</p>'
-      : '<p class="body-sm">' + esc(t('why.missing.noSleep')) + '</p>';
+    const sleep = sleepInput(state, Date.now()), ss = sleep.stats;
+    h += '<p class="body-sm">' + esc(sleep.source === 'logged'
+      ? t('why.dec.sleep', { h: Math.round(ss.avg*10)/10, n: ss.n })
+      : sleep.source === 'usual' ? t('sleep.usualWarning', {h:sleep.hours}) : t('why.missing.noSleep')) + '</p>';
   }
   else if(l.personal === 'mechanics'){
     const exId = MECH_EX || (state.sessions[state.sessions.length-1].exercises[0]||{}).id;
@@ -422,7 +437,6 @@ function explorerMechanics(){
       '<span class="flag accent">' + esc(t('lab.primary')) + ': ' + esc(t('mg.'+ex.m[0][0])) + '</span>' +
       ex.m.slice(1).map(([m,w]) => '<span class="flag plain">' + esc(t('mg.'+m)) + ' ' + Math.round(w*100) + '%</span>').join('') +
       '</div>';
-    h += '<p class="body-sm">' + esc(t('cue.'+exId)) + '</p>';
     h += '<p class="hint mt-2">' + esc(t('takeaway.mm.2')) + '</p>';
     h += '<div class="mt-3"><button class="btn quiet sm" data-act="openMuscle" data-a1="' + ex.m[0][0] + '">' +
          esc(t('home.mapCta')) + '</button></div>';
@@ -484,8 +498,20 @@ function sciEvidence(){
        metric(t('ev.affecting'), stats.affecting) +
        metric(t('ev.reviewed'), esc(stats.lastReviewed)) + '</div>';
   h += '<div class="uncertain mb-4"><b>' + esc(t('ev.libraryNote')) + '</b>' +
-       esc(EVIDENCE_LIBRARY_NOTE) + '</div>';
-
+       esc(t('intel.evidenceCaveat')) + ' ' + esc(EVIDENCE_LIBRARY_NOTE) + '</div>';
+  if(typeof RESEARCH_CANDIDATES !== 'undefined' && RESEARCH_CANDIDATES.length){
+    h += '<details class="dis mb-3"><summary><span class="dis-t">' + esc(t('intel.researchQueue')) + '</span></summary>' +
+      '<p class="hint">' + esc(t('intel.researchQueueHint')) + '</p>';
+    RESEARCH_CANDIDATES.forEach(e=>{
+      h += '<div class="panel inset"><p class="ev-title">' + esc(e.title) + '</p>' +
+        '<p class="hint">' + esc(e.authors) + ' · ' + esc(e.journal) + ' ' + e.year + '</p>' +
+        '<p class="body-sm">' + esc(t('intel.researchMethod',{studies:e.studies,participants:e.participants,male:e.malePercent,age:e.meanAge})) + '</p>' +
+        '<p class="body-sm">' + esc(t('intel.researchResult')) + '</p><p class="hint">' + esc(t('intel.researchLimit')) + '</p>' +
+        '<p class="hint">PMID ' + esc(e.pmid) + ' · DOI ' + esc(e.doi) + ' · ' + esc(t('intel.researchChecked',{date:e.checked})) + '</p>' +
+        '<a class="btn quiet sm" href="' + esc(e.url) + '" target="_blank" rel="noopener">' + esc(t('ev.openSource')) + '</a></div>';
+    });
+    h += '</details>';
+  }
   EVIDENCE.forEach(e => { h += evidenceCard(e, false); });
   return h;
 }
@@ -514,6 +540,9 @@ function evidenceCard(e, compactMode){
     h += '<details class="ev-more"><summary>' +
       '<span class="ev-q"><b>' + esc(t('ev.question')) + '</b>' + esc(e.question) + '</span>' +
       '</summary><div class="ev-abstract">' +
+      '<p><b>' + esc(t('ev.population')) + '</b> ' + esc(e.population || t('intel.unspecified')) + '</p>' +
+      '<p><b>' + esc(t('intel.evidenceMethod')) + ':</b> ' + esc(e.methods || t('intel.evidenceMissing')) + '</p>' +
+      '<p><b>' + esc(t('intel.evidenceSample')) + ':</b> ' + esc(e.sample || t('intel.evidenceMissing')) + '</p>' +
       '<p><b>' + esc(t('ev.findings')) + '</b> ' + esc(e.findings) + '</p>' +
       '<p><b>' + esc(t('ev.limitations')) + '</b> ' + esc(e.limitations) + '</p>' +
       '<p><b>' + esc(t('ev.relevance')) + '</b> ' + esc(e.relevance) + '</p>' +
@@ -546,14 +575,30 @@ function openEvidence(id){
 /* ======================================================================== */
 /*  WHY ANCESTOR RECOMMENDS THIS                                             */
 /* ======================================================================== */
-function openWhy(kind, id){
-  const s = getState();
-  let ex = null;
-  if(kind === 'progression') ex = explainProgression(s, id, Date.now());
-  if(kind === 'decision')    ex = explainDecision(s, s.plan ? (nextSession(s, Date.now())||{session:{exercises:[]}}).session.exercises.map(e=>e.id) : [], Date.now());
-  if(kind === 'recovery')    ex = explainRecovery(s, id, Date.now());
-  if(kind === 'volume')      ex = explainVolume(s, Date.now());
-  if(!ex){ toast(t('err.generic'),'alert'); return; }
+let WHY_PRESENTED = null;
+function openWhy(kind, id, dayId, index){
+  const s = getState(), presentedAt = Date.now();
+  let ex = null, snapshot = null;
+  if(kind === 'progression'){
+    const plan = recommendationPlan(s, id, dayId, index);
+    ex = explainProgression(s, id, presentedAt, plan);
+    const rec = EX_BY_ID[id] ? recommend(s,id,presentedAt,plan) : null;
+    if(rec) snapshot = {rule:rec.rule,axis:rec.axis,load:rec.load,assistance:rec.assist,
+      reps:rec.targetReps,seconds:rec.targetTime,distance:rec.targetDistance,loadUnit:(s.profile || {}).unit || null,
+      ...(rec.unitUnclear ? {unitUnclear:true} : {}), ...(rec.unitAssumed ? {unitAssumed:true} : {})};
+  }
+  if(kind === 'decision'){
+    const now = Date.now(), next = s.plan ? nextSession(s, now) : null;
+    const selected = dayId && s.plan && Array.isArray(s.plan.sessions) ? s.plan.sessions.find(day=>day.id === dayId) : null;
+    const plan = selected || (next && next.session);
+    ex = explainDecision(s, plan ? (plan.exercises || []).map(e=>e.id) : [], now, plan);
+    if(plan) snapshot = intelligenceDecisionSnapshot(s,plan,presentedAt);
+  }
+  if(kind === 'recovery')    ex = explainRecovery(s, id, presentedAt);
+  if(kind === 'volume')      ex = explainVolume(s, presentedAt);
+  if(!ex){ WHY_PRESENTED = null; toast(t('err.generic'),'alert'); return; }
+  WHY_PRESENTED = {kind:kind, exerciseId:kind === 'progression' ? id : null,
+    planId:dayId || (snapshot && snapshot.planId) || null, presentedAt:presentedAt, snapshot:snapshot};
   sheet(t('sci.whyTitle'), whyPanel(ex, kind, id));
 }
 
@@ -611,13 +656,15 @@ function whyPanel(ex, kind, id){
   }
 
   if(ex.rule && ex.rule.changelog && ex.rule.changelog.length){
-    h += '<div class="mb-3"><p class="eyebrow mb-1">' + esc(t('sci.changelog')) + '</p>' +
-      ex.rule.changelog.map(c => '<p class="hint">' + esc(c.date) + ' — v' + c.to + ': ' + esc(c.rationale) + '</p>').join('') + '</div>';
+    h += '<details class="dis mb-3"><summary><span class="dis-t">' + esc(t('sci.changelog')) + '</span></summary>' +
+      (CURRENT_LANG === 'en' ? '' : '<p class="hint">' + esc(t('sci.changelogEnglish')) + '</p>') +
+      ex.rule.changelog.map(c => '<p class="hint">' + esc(c.date) + ' — ' + esc(c.to) + ': ' + esc(c.rationale) + '</p>').join('') + '</details>';
   }
 
   h += '<div class="uncertain"><b>' + esc(t('sci.legendTitle')) + '</b>' +
     (ex.distinguish||[]).map(d => '<div>' + esc(d.text) + '</div>').join('') + '</div>';
 
+  h += '<p class="hint mt-3">' + esc(t('intel.choiceHint')) + '</p>';
   h += '<div class="row mt-4">' +
     '<button class="btn" data-act="acceptWhy">' + esc(t('sci.accept')) + '</button>' +
     '<button class="btn quiet" data-act="rejectWhy">' + esc(t('sci.reject')) + '</button></div>';
@@ -629,8 +676,13 @@ function whyPanel(ex, kind, id){
   return h;
 }
 
-function acceptWhy(){ closeSheet(); toast(t('sci.accepted'),'ok'); }
-function rejectWhy(){ closeSheet(); toast(t('sci.rejected')); }
+function recordWhyChoice(choice){
+  if(!WHY_PRESENTED || !['accept','reject'].includes(choice)) return;
+  const snapshot = WHY_PRESENTED;
+  if(intelCommit(data=>data.responses.push(Object.assign({id:uid(),choice:choice,recordedAt:Date.now()},snapshot)))) WHY_PRESENTED = null;
+}
+function acceptWhy(){ recordWhyChoice('accept'); }
+function rejectWhy(){ recordWhyChoice('reject'); }
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = { openWhy, whyPanel, evidenceCard, sciAchievements, openExplorer };

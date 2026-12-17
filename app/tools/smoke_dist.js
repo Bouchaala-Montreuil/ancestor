@@ -1,6 +1,7 @@
 /* Smoke-test the shipped single-file bundle. */
 const {JSDOM,VirtualConsole}=require('jsdom');const fs=require('fs');
-const html=fs.readFileSync(__dirname+'/../dist/ancestor.html','utf8');
+/* An explicit fixture path lets the regression suite verify failure exits. */
+const html=fs.readFileSync(process.env.ANCESTOR_SMOKE_HTML || __dirname+'/../dist/ancestor.html','utf8');
 const vc=new VirtualConsole(); vc.on('jsdomError',e=>console.log('ERR',e.message.slice(0,140)));
 const dom=new JSDOM(html,{runScripts:'dangerously',pretendToBeVisual:true,url:'https://x/',virtualConsole:vc});
 const w=dom.window; w.scrollTo=()=>{}; w.confirm=()=>true;
@@ -18,14 +19,17 @@ setTimeout(()=>{
   click(d.querySelector('.seg-hit[data-m="chest"]'));
   console.log('  anatomy select     :', w.ANC.bodySel, '/ panel:', (d.querySelector('.panel .sub')||{}).textContent);
   w.go('session'); w.startSession();
-  const c=d.querySelectorAll('.setcard');
-  const inp=c[0].querySelectorAll('input');
-  inp[0].value='50'; inp[0].dispatchEvent(new w.Event('input'));
-  inp[1].value='9';  inp[1].dispatchEvent(new w.Event('input'));
-  w.logSet(0);
-  console.log('  rest timer         :', !!d.querySelector('#restHost .restbar'));
+  const load=d.querySelector('#sf_0_0_load'), reps=d.querySelector('#sf_0_0_reps');
+  if(!load || !reps) throw new Error('first planned exercise has no load/reps inputs');
+  load.value='50'; load.dispatchEvent(new w.Event('input',{bubbles:true}));
+  reps.value='9'; reps.dispatchEvent(new w.Event('input',{bubbles:true}));
+  w.logSet(0,0);
+  const rest=!!d.querySelector('#restHost .restbar');
+  console.log('  rest timer         :', rest);
   w.stopRest(); w.finishSession();
-  console.log('  session saved      :', w.getState().sessions.length===1);
+  const saved=w.getState().sessions.length===1;
+  console.log('  session saved      :', saved);
+  if(!rest || !saved) throw new Error('workout smoke did not log and save a set');
   w.go('progress');
   console.log('  charts / tables    :', d.querySelectorAll('.chart').length,'/',d.querySelectorAll('table.data').length);
   w.go('profile');

@@ -25,11 +25,14 @@ function decide(state, exerciseIds, now){
 
   /* ---------- which muscles does this session touch, and how hard? ------- */
   const involved = {};
+  let unknownExercise = false;
   (exerciseIds||[]).forEach(id => {
-    const ex = EX_BY_ID[id]; if(!ex) return;
+    const ex = typeof id === 'string' && Object.prototype.hasOwnProperty.call(EX_BY_ID,id) ? EX_BY_ID[id] : null;
+    if(!ex){ unknownExercise = true; return; }
     ex.m.forEach(([m,w]) => { involved[m] = Math.max(involved[m]||0, w); });
   });
   const muscles = Object.keys(involved);
+  if(unknownExercise) uncertainties.push(t('intel.unknownPlanExercise'));
 
   let minRatio = 1, limiting = null;
   muscles.forEach(m => {
@@ -46,10 +49,14 @@ function decide(state, exerciseIds, now){
   else if(minRatio >= 0.70) sev = 2;
   else                      sev = 3;
 
-  if(!limiting && muscles.length){
-    // Nothing on record for these muscles. Say so rather than showing a
-    // confident-looking recommendation backed by nothing.
-    reasons.push({ tone:'up', k:'fresh', text: t('rsn.fresh') });
+  const hasMuscleHistory = muscles.some(m => rec[m] && rec[m].last !== null);
+  const missingMuscles = muscles.filter(m => !rec[m] || rec[m].last === null);
+  const hasCompleteMuscleHistory = muscles.length > 0 && missingMuscles.length === 0 && !unknownExercise;
+  if(hasMuscleHistory && missingMuscles.length)
+    uncertainties.push(t('intel.missingMuscles',{muscles:missingMuscles.map(m=>t('mg.'+m)).join(', ')}));
+  if(!limiting && muscles.length && !hasMuscleHistory){
+    reasons.push({ tone:'warn', k:'fresh', text: t('rsn.fresh') });
+    uncertainties.push(t('unc.fewSessions'));
   }
   if(limiting){
     const r = rec[limiting];
@@ -58,11 +65,11 @@ function decide(state, exerciseIds, now){
       uncertainties.push(t('unc.fewSessions'));
     } else if(r.state === 'ready'){
       reasons.push({ tone:'up', k:'rec',
-        text: t('mg.'+limiting) + ' — ' + t('rsn.recovered') + ' (' + r.since + ' d since last exposure)' });
+        text: t('mg.'+limiting) + ' — ' + t('rsn.recovered') + ' (' + t('rsn.sinceDays', {n:r.since}) + ')' });
     } else {
       const remTxt = r.daysLeft > 0
-        ? (r.daysLeft + ' d remaining')
-        : (Math.max(1, Math.round(r.hoursLeft || 1)) + ' h remaining');
+        ? t('rsn.remainingDays', {n:r.daysLeft})
+        : t('rsn.remainingHours', {n:Math.max(1, Math.round(r.hoursLeft || 1))});
       reasons.push({ tone: r.state === 'caution' ? 'warn' : 'down', k:'rec',
         text: t('mg.'+limiting) + ' — ' + t('rsn.' + (r.state === 'caution' ? 'partial' : 'recovering')) +
               ' · ' + remTxt });
@@ -70,25 +77,29 @@ function decide(state, exerciseIds, now){
   }
 
   /* ---------- sleep ------------------------------------------------------ */
-  const ss = sleepStats(state.sleep, now, 7);
-  if(ss.avg === null){
+  const sleep = sleepInput(state, now), ss = sleep.stats;
+  if(sleep.source === 'none'){
     uncertainties.push(t('unc.noSleep'));
+  } else if(sleep.source === 'usual'){
+    /* A usual amount can affect the existing recovery window, but it is not
+       evidence of last night's sleep and does not add a separate severity. */
+    uncertainties.push(t('sleep.usualWarning', { h:sleep.hours }));
   } else {
     if(ss.avg < 5){
       sev = Math.max(sev, Math.min(4, sev + 2));
-      reasons.push({ tone:'down', k:'sleep', text: t('rsn.sleepLow') + ' — ' + round1(ss.avg) + ' h average' });
+      reasons.push({ tone:'down', k:'sleep', text: t('rsn.sleepLow') + ' — ' + t('rsn.sleepAverage', {n:round1(ss.avg)}) });
     } else if(ss.avg < 6){
       sev = Math.max(sev, Math.min(4, sev + 1));
-      reasons.push({ tone:'warn', k:'sleep', text: t('rsn.sleepLow') + ' — ' + round1(ss.avg) + ' h average' });
+      reasons.push({ tone:'warn', k:'sleep', text: t('rsn.sleepLow') + ' — ' + t('rsn.sleepAverage', {n:round1(ss.avg)}) });
     } else if(ss.avg < 7){
-      reasons.push({ tone:'warn', k:'sleep', text: t('rsn.sleepLow') + ' — ' + round1(ss.avg) + ' h average' });
+      reasons.push({ tone:'warn', k:'sleep', text: t('rsn.sleepLow') + ' — ' + t('rsn.sleepAverage', {n:round1(ss.avg)}) });
     } else {
-      reasons.push({ tone:'up', k:'sleep', text: t('rsn.sleepGood') + ' — ' + round1(ss.avg) + ' h average' });
+      reasons.push({ tone:'up', k:'sleep', text: t('rsn.sleepGood') + ' — ' + t('rsn.sleepAverage', {n:round1(ss.avg)}) });
     }
     const varH = sleepStartVariability(state.sleep, now, 7);
     if(varH !== null && varH > 4 && ss.avg < 7){
       sev = Math.max(sev, Math.min(4, sev + 1));
-      reasons.push({ tone:'warn', k:'sleepvar', text: t('rsn.sleepVar') + ' — ~' + round1(varH) + ' h spread' });
+      reasons.push({ tone:'warn', k:'sleepvar', text: t('rsn.sleepVar') + ' — ' + t('rsn.sleepSpread', {n:round1(varH)}) });
     }
   }
 
@@ -102,11 +113,11 @@ function decide(state, exerciseIds, now){
       // relevant fact about whether you can train in the next hour.
       sev = Math.max(sev, 2);
       reasons.push({ tone:'warn', k:'shift',
-        text: t('rsn.shiftRecent') + ' — currently on shift, ends ' + hhmm(last.range.end) });
+        text: t('rsn.shiftRecent') + ' — ' + t('rsn.shiftOngoing', {time:hhmm(last.range.end)}) });
     } else if(sinceEnd < 8){
       sev = Math.max(sev, Math.min(4, sev + 1));
       reasons.push({ tone:'warn', k:'shift',
-        text: t('rsn.shiftRecent') + ' — ended ' + round1(sinceEnd) + ' h ago' });
+        text: t('rsn.shiftRecent') + ' — ' + t('rsn.shiftEnded', {n:round1(sinceEnd)}) });
     }
   }
   const upcoming = nextShift(state.shifts, now, 6);
@@ -114,7 +125,7 @@ function decide(state, exerciseIds, now){
     reasons.push({ tone:'warn', k:'shiftNext',
       text: t('rsn.shiftImminent') + ' — ' + hhmm(upcoming.range.start) });
   }
-  const win = typicalSleepWindow(state.sleep, p);
+  const win = typicalSleepWindow(state.sleep, p, now);
   const mins = p.sessionMinutes || 45;
   if(win && intrudesOnSleep(win, now, mins, 1.5)){
     sev = Math.max(sev, Math.min(4, sev + 1));
@@ -125,9 +136,9 @@ function decide(state, exerciseIds, now){
   }
 
   /* ---------- what the user reported -------------------------------------- */
-  const feel = latestFeeling();
+  const feel = latestFeeling(state, now);
   if(feel && (now - feel.date) < 36*3600000){
-    const s = +feel.soreness||0, j = +feel.joint||0, f = +feel.fatigue||0, i = +feel.illness||0;
+    const s = num(feel.soreness)||0, j = num(feel.joint)||0, f = num(feel.fatigue)||0, i = num(feel.illness)||0;
     if(i >= 1){
       sev = 4;
       reasons.push({ tone:'down', k:'illness', text: t('rsn.illness') });
@@ -141,8 +152,38 @@ function decide(state, exerciseIds, now){
     }
     if(s >= 3){ sev = Math.max(sev, Math.min(4, sev + 2)); reasons.push({ tone:'down', k:'sore', text: t('rsn.soreness') }); }
     else if(s === 2){ sev = Math.max(sev, Math.min(4, sev + 1)); reasons.push({ tone:'warn', k:'sore', text: t('rsn.soreness') }); }
-    if(f >= 3){ sev = Math.max(sev, Math.min(4, sev + 2)); reasons.push({ tone:'down', k:'fat', text: 'Fatigue reported as severe' }); }
-    else if(f === 2){ sev = Math.max(sev, Math.min(4, sev + 1)); reasons.push({ tone:'warn', k:'fat', text: 'Fatigue reported as moderate' }); }
+    if(f >= 3){ sev = Math.max(sev, Math.min(4, sev + 2)); reasons.push({ tone:'down', k:'fat', text: t('feel.fatigue') + ' — ' + t('feel.high') }); }
+    else if(f === 2){ sev = Math.max(sev, Math.min(4, sev + 1)); reasons.push({ tone:'warn', k:'fat', text: t('feel.fatigue') + ' — ' + t('feel.moderate') }); }
+  }
+
+  /* ---------- optional personal context and local soreness --------------- */
+  /* These are self-reports, not diagnoses or measured recovery. A condition
+     and a recorded under-18 age can only add caution; they never clear an
+     existing safety warning. Stress is only considered for three days. */
+  if(typeof intelligenceRecentContext === 'function'){
+    const context = intelligenceRecentContext(state, now);
+    if(context.medical === 'yes'){
+      sev = Math.max(sev, 2);
+      reasons.push({tone:'warn', k:'medicalContext', text:t('intel.medicalReason')});
+    }
+    if(context.age !== null && context.age < 18){
+      sev = Math.max(sev, 2);
+      reasons.push({tone:'warn', k:'ageContext', text:t('intel.ageReason')});
+    }
+    if(context.ageStale) uncertainties.push(t('intel.ageStale'));
+    if(context.stress === 'high'){
+      sev = Math.max(sev, 1);
+      reasons.push({tone:'warn', k:'stressContext', text:t('intel.stressReason')});
+    }
+    if(context.family === 'yes')
+      reasons.push({tone:'warn', k:'familyContext', text:t('intel.familyReason')});
+    muscles.forEach(m => {
+      const local = latestLocalSoreness(state,m,now);
+      if(local && local.level >= 2){
+        sev = Math.max(sev, local.level >= 3 ? 3 : 2);
+        reasons.push({tone:'warn', k:'localSoreness', text:t('intel.localReason',{muscle:t('mg.'+m)})});
+      }
+    });
   }
 
   /* ---------- performance ------------------------------------------------- */
@@ -166,13 +207,16 @@ function decide(state, exerciseIds, now){
   /* ---------- cap and package ---------------------------------------------- */
   sev = Math.max(0, Math.min(4, sev));
   let key = SEVERITY[sev];
-  // A muscle under 0.70 readiness can never be "train"
+  // A muscle under 0.70 readiness can never be "train".
   if(minRatio < 0.70 && sev < 3) { sev = 3; key = 'rest'; }
+  // Missing history for any involved muscle cannot establish a full-session
+  // readiness verdict or percentage. Safety signals still take priority.
+  if(!hasCompleteMuscleHistory && sev === 0) key = 'unknown';
 
   const out = {
     state: key,
     severity: sev,
-    ratio: minRatio < 1 ? Math.min(0.99, round2(minRatio)) : round2(minRatio),
+    ratio: hasCompleteMuscleHistory ? (minRatio < 1 ? Math.min(0.99, round2(minRatio)) : round2(minRatio)) : null,
     limitingMuscle: limiting,
     muscles: muscles,
     recovery: rec,
@@ -183,7 +227,22 @@ function decide(state, exerciseIds, now){
   return out;
 }
 
+/* The readiness calculation has not changed; this wrapper only withholds a
+   whole-plan verdict and its existing percentage when the prescription itself
+   is unusable. Safety reasons and severity still win. */
+function decidePlan(state, plan, now){
+  const items = plan && Array.isArray(plan.exercises) ? plan.exercises : [];
+  const d = decide(state,items.map(e=>e && e.id),now);
+  if(plan && (typeof validPlanSession !== 'function' || !validPlanSession(plan))){
+    d.ratio = null;
+    d.uncertainties = dedupe(d.uncertainties.concat([t('intel.planInvalidBody')]));
+    if(d.severity === 0){ d.state = 'unknown'; d.action = actionFor('unknown'); }
+  }
+  return d;
+}
+
 function actionFor(key){
+  if(key === 'unknown') return { kind:'review',  label: t('home.analysis') };
   if(key === 'train')   return { kind:'start',   label: t('btn.start') };
   if(key === 'light')   return { kind:'start',   label: t('btn.start') };
   if(key === 'caution') return { kind:'review',  label: t('home.correct') };
@@ -192,13 +251,15 @@ function actionFor(key){
 }
 
 function stateTitle(key){
+  if(key === 'unknown') return t('intel.unknown');
   return t('state.' + (key === 'train' ? 'ready' : key === 'light' ? 'light' : key === 'caution' ? 'caution' : key === 'rest' ? 'rest' : 'stop'));
 }
 function stateBody(key){
+  if(key === 'unknown') return t('intel.unknownBody');
   return t('state.' + (key === 'train' ? 'ready' : key === 'light' ? 'light' : key === 'caution' ? 'caution' : key === 'rest' ? 'rest' : 'stop') + '.d');
 }
 function stateClass(key){
-  return key === 'train' ? 's-ready' : key === 'light' ? 's-light' : key === 'caution' ? 's-caution' : key === 'rest' ? 's-rest' : 's-rest';
+  return key === 'unknown' ? 's-unknown' : key === 'train' ? 's-ready' : key === 'light' ? 's-light' : key === 'caution' ? 's-caution' : 's-rest';
 }
 
 function dedupe(arr){ const s = {}; const o = []; arr.forEach(x => { if(!s[x]){ s[x]=1; o.push(x); } }); return o; }
@@ -207,5 +268,5 @@ function dedupe(arr){ const s = {}; const o = []; arr.forEach(x => { if(!s[x]){ 
 function round2(v){ return Math.round(v*100)/100; }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { decide, SEVERITY, actionFor };
+  module.exports = { decide, decidePlan, SEVERITY, actionFor };
 }
