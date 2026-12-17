@@ -928,6 +928,9 @@ button.flag:hover{border-color:var(--ink)}
   overflow-wrap:anywhere;
 }
 .decision .readiness .bar{margin-top:3px}
+/* Missing data is a sentence, not a score. Let it wrap at word boundaries
+   without a zero-width bar suggesting a measured zero. */
+.decision .readiness.is-unknown .cap{overflow-wrap:normal;word-break:normal;margin-top:var(--s2)}
 @media (max-width:430px){
   /* The column is as wide as its longest word, not a fixed 70 px: a fixed
      column split "Verfügbarkeit" and "beschikbaarheid" mid-word under the
@@ -1454,6 +1457,10 @@ button.flag:hover{border-color:var(--ink)}
 .pick.on,.pick[aria-pressed="true"]{background:var(--action);color:var(--on-action);border-color:var(--action)}
 @keyframes sheet-up{from{transform:translate3d(0,100%,0)}to{transform:none}}
 @keyframes fade-in{from{opacity:0}to{opacity:1}}
+/* Reduced motion must expose the modal immediately: even a 1ms slide can begin
+   off-screen while the background is already inert, until the first paint. */
+html[data-motion="on"] .sheet,html[data-motion="on"] .sheet-backdrop{animation:none}
+@media (prefers-reduced-motion:reduce){.sheet,.sheet-backdrop{animation:none}}
 .sheet h2,.sheet h3{margin-bottom:var(--s3)}
 
 /* loading — one primitive, shaped like what is coming */

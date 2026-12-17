@@ -133,8 +133,14 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     check('exercise names are legible, tappable controls in the dark plan',
       darkPlanTitle.background === 'rgba(0, 0, 0, 0)' && darkPlanTitle.color === 'rgb(247, 245, 240)' &&
       darkPlanTitle.cursor === 'pointer' && darkPlanTitle.height >= 44, JSON.stringify(darkPlanTitle));
+    /* Scroll the disclosure away from the fixed mobile navigation before the
+       real click; its added unknown-state explanation changes page height. */
+    await page.$eval('[data-remember="plan-options"] > summary', el => el.scrollIntoView({block:'center'}));
+    await wait(150);
     await page.click('[data-remember="plan-options"] > summary');
-    await page.click('[data-act="togglePlanEdit"]');
+    await page.waitForSelector('[data-act="togglePlanEdit"]',{visible:true});
+    await page.$eval('[data-act="togglePlanEdit"]', el => el.scrollIntoView({block:'center'}));
+    await wait(150);await page.click('[data-act="togglePlanEdit"]');
     check('planner options stay open while editing the workout',
       await page.evaluate(() => document.querySelector('[data-remember="plan-options"]').open));
     await page.click('[data-act="startSession"]'); await wait(300);

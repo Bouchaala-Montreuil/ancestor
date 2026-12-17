@@ -58,6 +58,22 @@ async function input(page, selector, value){
     await page.evaluate(() => stopRest());
   }
   try{
+    /* Known load and unknown-load work must not become a complete total. */
+    {
+      const {ctx,page}=await fresh(); await logFirst(page);
+      const result=await page.evaluate(()=>{
+        const before=document.querySelector('.live-hud-meta').textContent;
+        skipExercise(0);
+        ACTIVE.exercises[1].sets[0].r='12';
+        logSet(1,0); stopRest();
+        const after=document.querySelector('.live-hud-meta').textContent;
+        return {before,after,committed:ACTIVE.exercises[1].sets[0].committed};
+      });
+      check('live load volume is hidden when completed work has unknown load volume',
+        result.before.includes('480') && result.committed && !result.after.includes('480'),JSON.stringify(result));
+      await ctx.close();
+    }
+
     /* Looking at another plan cannot replace the one being recorded. */
     {
       const {ctx,page} = await fresh(); await logFirst(page);
@@ -143,9 +159,10 @@ async function input(page, selector, value){
       check('substitution retains logged, entered and noted work on the original',
         old.id === 'bb-bench' && old.sets[0].w === '60' && old.sets[0].committed &&
         old.sets[1].w === '50' && old.sets[1].entered && old.note === 'Seat setting');
-      check('only the untouched slot moves to the new exercise, without copying a load',
-        old.sets[2].skipped && replacement.id === 'db-bench' && replacement.sets.length === 1 &&
-        replacement.sets[0].w === '' && snapshot.draft.exercises.length === 3);
+      check('only the untouched slot moves to the new exercise, without copying a load or duplicating the target',
+        old.sets.length === 2 && old.plan.sets === 2 && replacement.id === 'db-bench' &&
+        replacement.sets.length === 1 && replacement.plan.sets === 1 && replacement.sets[0].w === '' &&
+        snapshot.draft.exercises.length === 3);
       const replacementSummary = (await page.$$('#screenBody .ex-block > summary'))[1];
       await replacementSummary.evaluate(el => el.scrollIntoView({block:'center'}));
       await replacementSummary.click();
@@ -162,6 +179,46 @@ async function input(page, selector, value){
       await ctx.close();
     }
 
+    /* Skipped-only rows and transferred targets must survive a draft reload,
+       then remain distinct from the performance that was actually logged. */
+    {
+      const {ctx,page} = await fresh();
+      await page.evaluate(() => { skipSet(0); applySub(0,'db-bench'); });
+      await page.reload({waitUntil:'load'});
+      await page.waitForFunction(() => !document.getElementById('appBoot'));
+      let state = await page.evaluate(() => ({rows:ACTIVE.exercises.map(e=>({id:e.id,plan:e.plan.sets,
+        slots:e.sets.length,skipped:e.sets.filter(s=>s.skipped).length})), snapshot:ACTIVE.decisionSnapshot}));
+      check('transferred targets and the skipped original survive draft reload without double counting',
+        state.rows[0].id==='bb-bench' && state.rows[0].plan===1 && state.rows[0].slots===1 && state.rows[0].skipped===1 &&
+        state.rows[1].id==='db-bench' && state.rows[1].plan===2 && state.rows[2].plan===2, JSON.stringify(state.rows));
+      await page.evaluate(() => { unskipSet(0,0); skipSet(0); finishSession(); });
+      state = await page.evaluate(() => ({active:!!ACTIVE, count:getState().sessions.length,
+        original:ACTIVE.exercises[0]}));
+      check('retrying and re-skipping the original keeps its target, and skips alone cannot save a session',
+        state.active && state.count===0 && state.original.sets[0].skipped && state.original.plan.sets===1, JSON.stringify(state));
+      await input(page, '#sf_1_0_load', '25'); await input(page, '#sf_1_0_reps', '10');
+      await click(page, '#logbtn_1_0'); await page.evaluate(() => stopRest());
+      await input(page, '#sf_1_1_load', '25'); await input(page, '#sf_1_1_reps', '10');
+      await click(page, '#logbtn_1_1'); await page.evaluate(() => { stopRest(); finishSession(); });
+      state = await page.evaluate(() => { const s=getState(),rec=s.sessions[0];
+        return {rec,out:recordOutcome(rec),print:printSheet(s,Date.now(),{sessionId:rec.id})}; });
+      check('saved outcome includes skipped and untouched targets, but only credits completed work',
+        state.rec.exercises.length===3 && state.rec.exercises[0].sets.length===0 &&
+        state.rec.exercises[0].skippedCount===1 && state.rec.exercises[2].sets.length===0 &&
+        state.out.setsPlanned===5 && state.out.setsCredited===2 && state.out.pct===40 && !state.out.complete,
+        JSON.stringify({rec:state.rec.exercises,out:state.out}));
+      check('the printed record names the skipped work and preserves its partial outcome',
+        /skipped/i.test(state.print) && /40%/.test(state.print));
+      await page.evaluate(() => { closeCompletion('progress'); });
+      check('the first performed row still offers its date and print action after an unperformed row',
+        await page.evaluate(() => !!document.querySelector('table.data [data-act="openPrintRecord"]')));
+      await page.reload({waitUntil:'load'}); await page.waitForFunction(() => !document.getElementById('appBoot'));
+      state = await page.evaluate(() => ({rec:getState().sessions[0],out:recordOutcome(getState().sessions[0])}));
+      check('the skipped-only target and honest outcome survive a completed-record reload',
+        state.rec.exercises[0].skippedCount===1 && state.out.setsPlanned===5 && state.out.pct===40);
+      await ctx.close();
+    }
+
     /* An optional value is still user input, even though it must not by itself
        turn a pre-filled planned set into a completed performance. */
     {
@@ -170,12 +227,12 @@ async function input(page, selector, value){
       await page.reload({waitUntil:'load'});
       await page.waitForFunction(() => !document.getElementById('appBoot'));
       await click(page, '.ex-block .setcard .set-opts > summary');
-      await page.evaluate(() => { window.__confirmMessage = ''; window.confirm = m => { window.__confirmMessage = m; return false; }; });
       await click(page, '[data-act="removeSet"][data-a1="0"][data-a2="0"]');
-      const removal = await page.evaluate(() => ({prompt:window.__confirmMessage,
+      const removal = await page.evaluate(() => ({prompt:document.querySelector('[data-action-review]')?.textContent || '',
         sets:ACTIVE.exercises[0].sets.length, rir:ACTIVE.exercises[0].sets[0].rir}));
       check('removing a set with only an optional value still asks first',
         /delete/i.test(removal.prompt) && removal.sets === 3 && removal.rir === '2', JSON.stringify(removal));
+      await click(page, '[data-act="cancelActionReview"]');
       await click(page, '.ex-block.is-current .ex-opts > summary');
       await click(page, '.ex-block.is-current [data-act="openSub"]');
       check('substitution explains preservation of an optional-only entry',
@@ -258,9 +315,9 @@ async function input(page, selector, value){
       await input(page, '#sf_0_1_reps', '');
       await click(page, '[data-act="exOpen"][data-a3="1"]');
       await input(page, '#exnote_1', 'Hand position');
-      let prompt = '';
-      page.once('dialog', async dialog => { prompt = dialog.message(); await dialog.dismiss(); });
       await click(page, '.heavy [data-act="finishSession"]');
+      let prompt = await page.$eval('[data-action-review]', el => el.textContent);
+      await click(page, '[data-act="cancelActionReview"]');
       let result = await page.evaluate(() => ({active:!!ACTIVE, count:getState().sessions.length,
         reps:ACTIVE?.exercises[0].sets[1].r, note:ACTIVE?.exercises[1].note,
         draft:!!localStorage.getItem(DRAFT_KEY)}));
@@ -268,9 +325,9 @@ async function input(page, selector, value){
         /not be saved/i.test(prompt) && result.active && result.count === 0 && result.reps === '' &&
         result.note === 'Hand position' && result.draft, JSON.stringify(result));
       await input(page, '#sf_0_1_reps', '8');
-      prompt = '';
-      page.once('dialog', async dialog => { prompt = dialog.message(); await dialog.dismiss(); });
       await click(page, '.heavy [data-act="finishSession"]');
+      prompt = await page.$eval('[data-action-review]', el => el.textContent);
+      await click(page, '[data-act="cancelActionReview"]');
       check('a note without a saved set still prompts before it could be lost',
         /not be saved/i.test(prompt) && await page.evaluate(() => !!ACTIVE && getState().sessions.length === 0));
       await input(page, '#sf_1_0_reps', '12');
@@ -289,9 +346,9 @@ async function input(page, selector, value){
       await input(page, '#sf_0_1_load', '50');
       await click(page, '.ex-block.is-current .ex-opts > summary');
       await click(page, '.ex-block.is-current [data-act="skipSet"]');
-      let prompt = '';
-      page.once('dialog', async dialog => { prompt = dialog.message(); await dialog.dismiss(); });
       await click(page, '.heavy [data-act="finishSession"]');
+      const prompt = await page.$eval('[data-action-review]', el => el.textContent);
+      await click(page, '[data-act="cancelActionReview"]');
       const kept = await page.evaluate(() => ({active:!!ACTIVE, count:getState().sessions.length,
         skipped:ACTIVE?.exercises[0].sets[1].skipped, w:ACTIVE?.exercises[0].sets[1].w}));
       check('skipped entered work is called out before finishing',
@@ -302,9 +359,9 @@ async function input(page, selector, value){
       const {ctx,page} = await fresh(); await logFirst(page);
       await input(page, '#sf_0_1_load', '50');
       await input(page, '#sf_0_1_reps', '');
-      let prompt = '';
-      page.once('dialog', async dialog => { prompt = dialog.message(); await dialog.accept(); });
       await click(page, '.heavy [data-act="finishSession"]');
+      const prompt = await page.$eval('[data-action-review]', el => el.textContent);
+      await click(page, '[data-act="confirmActionReview"]');
       const result = await page.evaluate(() => ({active:!!ACTIVE, count:getState().sessions.length,
         sets:getState().sessions[0]?.exercises[0].sets.length, done:!!document.querySelector('#doneOverlay')}));
       check('finishing without the incomplete set requires explicit confirmation',
@@ -316,14 +373,14 @@ async function input(page, selector, value){
     {
       const {ctx,page} = await fresh(); await logFirst(page);
       await click(page, '.ex-block .setcard .set-opts > summary');
-      let prompt = '';
-      page.once('dialog', async dialog => { prompt = dialog.message(); await dialog.dismiss(); });
       await click(page, '[data-act="removeSet"][data-a1="0"][data-a2="0"]');
+      const prompt=await page.$eval('[data-action-review]',el=>el.textContent);
+      await click(page, '[data-act="cancelActionReview"]');
       let kept = await page.evaluate(() => ({n:ACTIVE.exercises[0].sets.length, first:ACTIVE.exercises[0].sets[0]}));
       check('removing a logged set explains deletion and Cancel keeps it',
         /delete/i.test(prompt) && kept.n === 3 && kept.first.committed && kept.first.w === '60');
-      page.once('dialog', async dialog => { await dialog.accept(); });
       await click(page, '[data-act="removeSet"][data-a1="0"][data-a2="0"]');
+      await click(page, '[data-act="confirmActionReview"]');
       kept = await page.evaluate(() => ACTIVE.exercises[0].sets.length);
       check('confirming removal performs the requested action', kept === 2);
       await ctx.close();
@@ -437,11 +494,16 @@ async function input(page, selector, value){
       await click(page, '.heavy [data-act="finishSession"]');
       check('the completed record survives even if draft removal fails',
         await page.evaluate(() => !!localStorage.getItem(DRAFT_KEY) && JSON.parse(localStorage.getItem(STORE_KEY)).sessions.length === 1));
+      const raw = await page.evaluate(() => localStorage.getItem(DRAFT_KEY));
       await page.reload({waitUntil:'load'});
       await page.waitForFunction(() => !document.getElementById('appBoot'));
-      const result = await page.evaluate(() => ({active:!!ACTIVE, draft:localStorage.getItem(DRAFT_KEY), count:getState().sessions.length}));
-      check('reload reconciles the stale draft instead of reopening a saved workout',
-        !result.active && result.draft === null && result.count === 1, JSON.stringify(result));
+      const result = await page.evaluate(() => ({active:!!ACTIVE, draft:localStorage.getItem(DRAFT_KEY), count:getState().sessions.length,
+        warning:document.querySelector('#storeFlag .sf-t').textContent,expected:t('data.draftRecordedTitle')}));
+      check('reload preserves a leftover draft for comparison without duplicating its saved workout',
+        result.active && result.draft === raw && result.count === 1 && result.warning === result.expected, JSON.stringify(result));
+      await click(page, '[data-act="discardSession"]'); await click(page, '[data-act="confirmActionReview"]');
+      check('explicitly discarding the reviewed leftover clears only the draft, not the saved workout',
+        await page.evaluate(() => !ACTIVE && localStorage.getItem(DRAFT_KEY) === null && getState().sessions.length === 1));
       await ctx.close();
     }
 
@@ -452,15 +514,15 @@ async function input(page, selector, value){
         window.__remove = Storage.prototype.removeItem;
         Storage.prototype.removeItem = function(k){ if(k === 'ancestor.draft.v1') throw new Error('refused'); return window.__remove.call(this,k); };
       });
-      let prompt = '';
-      page.once('dialog', async dialog => { prompt=dialog.message(); await dialog.accept(); });
       await click(page, '[data-act="discardSession"]');
+      const prompt = await page.$eval('[data-action-review]', el=>el.textContent);
+      await click(page, '[data-act="confirmActionReview"]');
       let result = await page.evaluate(() => ({active:!!ACTIVE, draft:!!localStorage.getItem(DRAFT_KEY), toast:document.querySelector('#toast').textContent}));
       check('discard explains its consequence and stays open if the draft cannot be removed',
         /delete/i.test(prompt) && result.active && result.draft && /could not be removed/i.test(result.toast), JSON.stringify(result));
       await page.evaluate(() => { Storage.prototype.removeItem = window.__remove; });
-      page.once('dialog', async dialog => { await dialog.accept(); });
       await click(page, '[data-act="discardSession"]');
+      await click(page, '[data-act="confirmActionReview"]');
       result = await page.evaluate(() => ({active:!!ACTIVE, draft:localStorage.getItem(DRAFT_KEY)}));
       check('discard succeeds once its draft can actually be removed', !result.active && result.draft === null);
       await ctx.close();

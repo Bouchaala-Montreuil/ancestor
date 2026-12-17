@@ -206,8 +206,15 @@ def main():
     print('\n8. The numbers on the page are the numbers in the code')
     app = (ROOT.parent / 'app')
     ex = (app / 'js/data/exercises.js').read_text()
-    n_ex = len(re.findall(r"\{id:'", ex))
-    chk('68 exercises', n_ex == 68, str(n_ex))
+    accessible = (app / 'js/data/ex_meta.js').read_text().split('const EX_ACCESSIBLE = [', 1)[1].split('\n];', 1)[0]
+    base_ids = re.findall(r"\{id:'([^']+)'", ex)
+    accessible_ids = re.findall(r"\{id:'([^']+)'", accessible)
+    all_ids = base_ids + accessible_ids
+    chk('88 distinct catalogue exercises including accessible additions',
+        len(base_ids) == 68 and len(accessible_ids) == 20 and len(set(all_ids)) == 88,
+        '%d base + %d additions' % (len(base_ids), len(accessible_ids)))
+    chk('the advertised exercise count matches the complete catalogue',
+        '<span><b>%d</b> exercises</span>' % len(all_ids) in PAGE.read_text())
 
     les = (app / 'js/data/lessons.js').read_text()
     body = les[les.index('const LESSONS = ['):]

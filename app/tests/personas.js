@@ -200,12 +200,16 @@ group('6. User working night shifts');
       Math.abs(w.shiftHours(w.getState().shifts[0]) - 8) < 0.01,
       w.shiftHours(w.getState().shifts[0]) + ' h');
   w.go('home');
-  const t1 = d.querySelector('#screenBody').textContent;
-  const state = ['TRAIN','MODIFY','REST'].filter(x => t1.indexOf(x) >= 0);
-  chk('a recommendation is produced', state.length > 0, state.join('/'));
+  const next = w.nextSession(w.getState(), Date.now());
+  const verdict = w.decide(w.getState(), next ? next.session.exercises.map(e=>e.id) : [], Date.now());
+  const label = d.querySelector('.decision .dec-state').textContent;
+  chk('the shift worker sees the engine verdict, including an honest unknown when history is absent',
+      label === w.t('decision.' + w.displayState(verdict.state)), label);
   chk('a night shift alone does not force rest',
-      !(state.length === 1 && state[0] === 'REST') || w.getState().sessions.length > 0,
-      state.join('/'));
+      w.displayState(verdict.state) !== 'rest' || w.getState().sessions.length > 0,
+      verdict.state);
+  chk('without relevant training history an unknown verdict has no invented percentage',
+      verdict.state !== 'unknown' || (verdict.ratio === null && !d.querySelector('.decision .readiness').textContent.includes('%')));
   w.openAnalysis();
   chk('the reasoning mentions the declared schedule',
       d.querySelector('.sheet').textContent.length > 50);

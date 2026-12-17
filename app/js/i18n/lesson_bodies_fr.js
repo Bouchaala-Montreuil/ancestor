@@ -75,7 +75,7 @@ TLFR.fr = {
 'sec.nutrition.2.h':'Le timing est moins déterminant qu\'on ne le dit',
 'sec.nutrition.2.b':'La « fenêtre anabolique » est plus large que ne le laisse entendre le marketing des compléments. Pour la plupart des gens, l\'apport quotidien total compte davantage que le fait de viser une minute précise après la séance.',
 'sec.nutrition.3.h':'Cette application ne calcule pas votre alimentation',
-'sec.nutrition.3.b':'ANCESTOR ne suit pas les aliments, n\'estime pas votre dépense énergétique et ne produit pas de prescription nutritionnelle. S\'il évoque les protéines, c\'est de l\'éducation — pas un conseil sur votre corps.',
+'sec.nutrition.3.b':'ANCESTOR peut conserver les totaux quotidiens que vous saisissez, mais ne suit pas chaque aliment, n\'estime pas votre dépense énergétique et ne prescrit pas de régime. Les informations sur les protéines sont éducatives, pas un conseil personnel.',
 
 /* --- aging-mobility --- */
 'sec.aging-mobility.1.h':'La capacité change, l\'entraînabilité ne disparaît pas',
@@ -89,7 +89,7 @@ TLFR.fr = {
 'sec.training-principles.1.h':'La surcharge progressive, définie',
 'sec.training-principles.1.b':'Pour continuer à s\'adapter, la demande doit augmenter dans le temps. Cette augmentation peut venir de la charge, des répétitions, des séries, de l\'amplitude, du contrôle ou de la réduction du repos — pas seulement de l\'ajout de disques. La progression se mérite par la performance, elle ne s\'accorde pas au temps écoulé.',
 'sec.training-principles.2.h':'Pourquoi ANCESTOR n\'ajoute pas de poids selon un calendrier',
-'sec.training-principles.2.b':'Une règle qui dirait « deux semaines sont passées, ajoute 2,5 kg » ignorerait si vous avez réellement atteint la cible. ANCESTOR n\'augmente la charge que lorsque chaque série prescrite atteint le haut de la plage de répétitions à l\'effort prévu. Si la preuve n\'y est pas, la charge est maintenue ; si la performance baisse deux fois de suite, elle recule.',
+'sec.training-principles.2.b':'Le temps seul ne justifie pas une hausse. ANCESTOR exige que les séries de travail prévues atteignent le haut de la plage actuelle à un niveau constant, avec un RIR enregistré conforme à la cible. Sans RIR, seuls les résultats des séries comptent. Deux baisses de résultats comparables peuvent mener à une cible plus facile.',
 'sec.training-principles.3.h':'Le volume est une variable avec des compromis',
 'sec.training-principles.3.b':'Des volumes hebdomadaires plus élevés sont associés à une hypertrophie moyenne supérieure. ANCESTOR suit les séries hebdomadaires par groupe musculaire afin que les changements soient visibles et révisables — il ne déclare pas d\'optimum à votre place.',
 'sec.training-principles.4.h':'L\'adhérence domine',

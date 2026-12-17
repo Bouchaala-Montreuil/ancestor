@@ -385,6 +385,19 @@ group('8. Missing values do not become zero silently');
       w.setMetrics(S({ t:45 }), w.eval("EX_BY_ID['plank']"), st.profile).reps === null);
   chk('a carry is never given a load volume',
       w.setsVolume([S({ d:40 })], w.eval("EX_BY_ID['farmer-carry']"), st.profile) === null);
+  const carry=w.eval("EX_BY_ID['farmer-carry']"), loadedCarry=S({d:40,w:25});
+  chk('a loaded distance cannot masquerade as load × repetitions',
+      w.setMetrics(loadedCarry,carry,st.profile).volume===null && w.setsVolume([loadedCarry],carry,st.profile)===null);
+  const bench=w.eval("EX_BY_ID['bb-bench']");
+  chk('aggregate volume excludes warm-ups and incomplete imported work',
+      w.setsVolume([S({w:40,r:8}),S({w:80,r:8,warmup:true}),S({w:100,r:0})],bench,st.profile)===320);
+  const mixed={exercises:[{id:'bb-bench',sets:[S({w:40,r:8})]}, {id:'pushup',sets:[set]}]};
+  chk('a partially unknown session never presents a known subtotal as the complete total',
+      w.sessionTotalVolume(mixed,st)===null);
+  const mixState={profile:st.profile,sessions:[{date:Date.now(),exercises:mixed.exercises}]};
+  const review=w.volumeReview(mixState,0).find(r=>r.muscle==='chest');
+  chk('weighted muscle review preserves both known and unknown work',
+      review.volumeKnown && review.volumePartial && w.volumePartiallyUnknown(mixState,0),JSON.stringify(review));
 }
 
 /* ==================================================================== */
@@ -646,14 +659,14 @@ group('14. Progression rules hold for every exercise mode');
   }
 
   /* a first exposure is a baseline, not a record */
-  w.addSession(sess(0,'db-calf', S({w:20,r:15,rir:2})));
+  w.addSession(sess(2000/DAY,'db-calf', S({w:20,r:15,rir:2})));
   chk('a first exposure is a baseline',
       w.recordKind(st,'db-calf',[S({w:20,r:15,rir:2})]) === 'baseline');
-  w.addSession({ date:t0+1000, startedAt:t0+1000, planId:'A', name:'db-calf',
+  w.addSession({ date:t0-1000, startedAt:t0-1000, planId:'A', name:'db-calf',
     exercises:[{ id:'db-calf', sets:[S({w:24,r:15,rir:2})] }] });
   chk('a genuinely better result is a record',
       w.recordKind(st,'db-calf',[S({w:24,r:15,rir:2})]) === 'pr');
-  w.addSession({ date:t0+2000, startedAt:t0+2000, planId:'A', name:'db-calf',
+  w.addSession({ date:t0, startedAt:t0, planId:'A', name:'db-calf',
     exercises:[{ id:'db-calf', sets:[S({w:20,r:15,rir:2})] }] });
   chk('a worse result is not a record',
       w.recordKind(st,'db-calf',[S({w:20,r:15,rir:2})]) === 'none');
@@ -873,9 +886,9 @@ group('Workout safety: an active draft and entered sets are never silently repla
   chk('substitution retains logged and partly entered sets on the original exercise',
       original.id === 'bb-bench' && original.sets[0].committed &&
       original.sets[0].w === '60' && original.sets[1].w === '50' && original.sets[1].entered);
-  chk('substitution retains notes and replaces only the untouched slot',
-      original.note === 'Seat setting' && original.sets[2].skipped &&
-      replacement.id === 'plank' && replacement.sets.length === 1);
+  chk('substitution retains notes and transfers only the untouched slot without double-counting',
+      original.note === 'Seat setting' && original.sets.length === 2 && original.plan.sets === 2 &&
+      replacement.id === 'plank' && replacement.sets.length === 1 && replacement.plan.sets === 1);
   chk('the replacement uses its own mode instead of copying the original values',
       replacement.sets[0].w === '' && w.exLogSpec(w.eval("EX_BY_ID['plank']")).hasTime);
   w.setVal(1,0,'t','45'); w.toggleSet(1,0); w.stopRest(); w.finishSession();
@@ -943,14 +956,15 @@ group('Workout safety: an active draft and entered sets are never silently repla
   w.go('session'); w.startSession('A');
   w.setVal(0,0,'w','60'); w.setVal(0,0,'r','8'); w.toggleSet(0,0); w.stopRest();
   w.setVal(0,1,'w','50'); w.setVal(0,1,'r','');
-  let prompt = '';
-  w.confirm = text => { prompt = text; return false; };
   w.finishSession();
+  const prompt = d.querySelector('[data-action-review]');
   chk('finish warns and keeps incomplete entered work when canceled',
-      prompt === w.t('workout.finishUnstored') && !!w.ANC.active && w.getState().sessions.length === 0 &&
+      !!prompt && prompt.textContent.includes(w.t('workout.finishUnstored')) && !!w.ANC.active && w.getState().sessions.length === 0 &&
       w.ANC.active.exercises[0].sets[1].w === '50' && w.ANC.active.exercises[0].sets[1].r === '');
-  w.confirm = () => true;
-  w.finishSession();
+  w.cancelActionReview();
+  chk('canceling the finish review retains the draft without saving a session',
+      !!w.ANC.active && !!w.localStorage.getItem('ancestor.draft.v1') && w.getState().sessions.length === 0);
+  w.finishSession(); w.confirmActionReview();
   chk('explicitly finishing without that incomplete set saves only the performed set',
       !w.ANC.active && w.getState().sessions.length === 1 && w.getState().sessions[0].exercises[0].sets.length === 1);
 }

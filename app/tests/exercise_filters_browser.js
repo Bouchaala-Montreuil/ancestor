@@ -24,6 +24,12 @@ async function dialogClick(page, selector, accept){
   await click(page, selector);
   return result;
 }
+async function reviewClick(page, selector, accept){
+  await click(page,selector);
+  const text=await page.$eval('[data-action-review]',el=>el.textContent);
+  await click(page,accept?'[data-act="confirmActionReview"]':'[data-act="cancelActionReview"]');
+  return text;
+}
 async function input(page, selector, value){
   await page.waitForSelector(selector, {visible:true});
   await page.$eval(selector, (el,v) => { el.value=v; el.dispatchEvent(new Event('input',{bubbles:true})); }, value);
@@ -69,7 +75,7 @@ async function input(page, selector, value){
       state=await page.evaluate(()=>({warning:document.querySelector('[data-exercise-conflicts]')?.textContent,
         day:PLAN_DAY}));
       check('the selected plan warns before its start button', /bench/i.test(state.warning||'') && state.day==='A',JSON.stringify(state));
-      const text=await dialogClick(page,'[data-act="startSession"][data-a1="A"]',false);
+      const text=await reviewClick(page,'[data-act="startSession"][data-a1="A"]',false);
       check('cancelling the conflict confirmation leaves no active workout or draft',
         /bench/i.test(text) && await page.evaluate(()=>!ACTIVE && !localStorage.getItem(DRAFT_KEY)),text);
       await click(page,'[data-act="togglePlanEdit"]');
@@ -104,7 +110,7 @@ async function input(page, selector, value){
       check('accepting the explicit override adds it and shows the plan warning',
         accepted.includes(state.name) && await page.evaluate(()=>getState().plan.sessions[0].exercises.some(e=>e.id==='pike-pushup') &&
           document.querySelector('[data-exercise-conflicts]')?.textContent.includes(t('ex.pike-pushup'))));
-      const start=await dialogClick(page,'[data-act="startSession"][data-a1="A"]',true);
+      const start=await reviewClick(page,'[data-act="startSession"][data-a1="A"]',true);
       check('starting an overridden plan requires a second, named acknowledgement',
         start.includes(state.name) && await page.evaluate(()=>!!ACTIVE && document.querySelector('[data-exercise-conflicts]')?.textContent.includes(t('ex.pike-pushup'))));
       await input(page,'#sf_0_0_load','60');
@@ -214,13 +220,13 @@ async function input(page, selector, value){
       await page.evaluate(()=>{addFeeling({date:Date.now(),illness:1,joint:0,soreness:0,fatigue:0});render();});
       let state=await page.evaluate(()=>({banner:document.querySelector('#screenBody').textContent, title:t('workout.stopTitle')}));
       check('plan shows the existing stop recommendation',state.banner.includes(state.title));
-      let warning=await dialogClick(page,'[data-act="startSession"][data-a1="A"]',false);
+      let warning=await reviewClick(page,'[data-act="startSession"][data-a1="A"]',false);
       check('the plan start stop warning can be declined without creating a draft',
         warning.includes(state.title) && await page.evaluate(()=>!ACTIVE && !localStorage.getItem(DRAFT_KEY)));
       await click(page,'[data-remember="plan-options"] > summary');
-      warning=await dialogClick(page,'[data-act="startCustomSession"]',false);
+      warning=await reviewClick(page,'[data-act="startCustomSession"]',false);
       check('custom start cannot bypass the same recommendation',warning.includes(state.title) && await page.evaluate(()=>!ACTIVE));
-      warning=await dialogClick(page,'[data-act="startSession"][data-a1="A"]',true);
+      warning=await reviewClick(page,'[data-act="startSession"][data-a1="A"]',true);
       check('an acknowledged start keeps recording available and shows the warning',
         warning.includes(state.title) && await page.evaluate(()=>!!ACTIVE && document.querySelector('#screenBody').textContent.includes(t('workout.stopTitle'))));
       await ctx.close();

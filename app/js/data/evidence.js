@@ -27,6 +27,8 @@ const EVIDENCE = [
       "doi": "10.1080/02640414.2016.1210197",
       "url": "https://doi.org/10.1080/02640414.2016.1210197",
       "population": "Healthy adults in resistance-training interventions",
+      "methods": "Systematic review and meta-analysis of weekly resistance-training sets and muscle-mass outcomes.",
+      "sample": "15 studies; 34 groups. Participant total not recorded here.",
       "question": "Does weekly resistance-training volume change the magnitude of muscle-mass gain?",
       "findings": "Across the studies, higher weekly set volumes were associated with greater muscle growth on average. The association does not predict an individual's growth rate or establish an optimum.",
       "limitations": "Between-study comparisons can be confounded; volume measures vary; studies were mostly short-to-medium, with fewer data on trained individuals and very high volumes.",
@@ -84,10 +86,12 @@ const EVIDENCE = [
       "doi": "10.1136/bjsports-2017-097608",
       "url": "https://doi.org/10.1136/bjsports-2017-097608",
       "population": "Adults undertaking resistance training",
+      "methods": "Systematic review, meta-analysis and meta-regression of protein supplementation with resistance training.",
+      "sample": "49 studies. Participant total not recorded here.",
       "question": "Does protein supplementation improve strength and hypertrophy, and does it depend on dose, age or training status?",
       "findings": "Protein supplementation produced a modest benefit for lean-mass and strength gains, attenuating with age and with higher baseline intakes. Benefit plateaued around roughly 1.6 g/kg/day of total protein for most people.",
       "limitations": "Self-reported diet; supplementation confounded with total intake; heterogeneous measures.",
-      "relevance": "Nutrition lessons cite intake patterns as general education only. ANCESTOR does not measure intake and does not compute nutrition targets from user data.",
+      "relevance": "Nutrition lessons are general education. Optional daily totals are self-reported, not independently measured, and ANCESTOR does not calculate nutrition targets.",
       "quality": "high",
       "lastReviewed": "2026-10-26",
       "reviewStatus": "reviewed",
@@ -427,11 +431,11 @@ function libraryStats(){
 }
 
 const EVIDENCE_LIBRARY_NOTE =
-  'Curated offline snapshot. Live literature retrieval is not available in this build, so coverage is partial and biased towards topics already used by ANCESTOR. ' +
-  'All 12 published sources were verified on 2026-10-26 against TWO independent registries, NCBI PubMed and Crossref, and every DOI and PMID matched in both. ' +
-  'Two errors were found and fixed by this process: one wrong DOI, and one record with the wrong journal, year and author list. Two further records are internal ' +
-  'notes rather than published sources and are labelled as such wherever they appear. These registries are not the publishers; for formal citation, check the ' +
-  'publisher record as well.';
+  'Curated offline snapshot; coverage is partial and biased towards topics already used by ANCESTOR. ' +
+  'Identifier checks are not an independent appraisal of the study, its quality, its applicability or the accuracy of these summaries. ' +
+  'The quality and review labels are internal classifications, not professional or clinical review. Sample sizes and methods are incomplete for some records. ' +
+  'Two records are internal notes rather than published studies. Check the original publisher and seek qualified advice where appropriate. ' +
+  'The separate candidate watchlist is not automatically adopted and the optional research monitor is not live in this app.';
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = { EVIDENCE, EVIDENCE_BY_ID, evidence, evidenceFor, evidenceForLesson,

@@ -959,9 +959,10 @@ group('8l. Every state has a producer and a way out');
   chk('every toast kind has a rule — six errors used to look like six messages',
       unstyled.length === 0, kinds.join(', ') + (unstyled.length ? ' | no rule: ' + unstyled.join(', ') : ''));
 
-  chk('success is confirmed by a guard that reads the write, not by eight toasts',
+  chk('success, including history edits, is confirmed by a guard that reads the write',
       /function savedToast/.test(app) && /STORAGE_FAILED/.test(app) &&
-      (ui.match(/savedToast\(/g) || []).length === 8 &&
+      (ui.match(/savedToast\(/g) || []).length === 11 && /savedToast\('hist\.edited'\)/.test(ui) &&
+      (ui.match(/savedToast\('intel\.saved'\)/g) || []).length === 2 &&
       !/toast\(t\('[a-z]+\.saved'\)/.test(ui));
 
   /* A strip is a report; a retry is a recovery. Both, or the user is told about a

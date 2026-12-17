@@ -1,6 +1,7 @@
 /* Real-Chromium notice journeys. ANCESTOR_TEST_TARGET may be an HTTP PWA or
    the standalone file; the default is the modular file:// app. */
 const path = require('path');
+const fs = require('fs'), os = require('os'), zlib = require('zlib');
 const { pathToFileURL } = require('url');
 const puppeteer = require('puppeteer');
 const target = process.env.ANCESTOR_TEST_TARGET || path.resolve(__dirname, '../index.html');
@@ -92,6 +93,39 @@ async function click(page, selector){
       state.open && /three\.js authors/.test(state.text) && /Arseny Kapoulkine/.test(state.text) &&
       /SIL OPEN FONT LICENSE/.test(state.text) && /BodyParts3D/.test(state.text),state.version);
     await page.setOfflineMode(false);
+    /* A syntactically valid but changed gzip must not run under the original
+       standalone CSP. Use separate pages: the broken app is intentional. */
+    if(!/^https?:\/\//.test(target) && fs.existsSync(target)){
+      const original=fs.readFileSync(target,'utf8');
+      if(original.includes('data-source="js/engine/intelligence.js"')){
+        const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ancestor-csp-packed-'));
+        try{
+          for(const [file,name] of [['js/i18n/acc.js','TA'],['js/i18n/science.js','TSC'],['js/i18n/science2.js','TSC2'],['js/i18n/modes.js','WORKOUT_SAFETY'],['js/data/evidence.js','evidenceFor'],
+            ['js/engine/intelligence.js','intelligenceSideStudy'],['js/ui/intelligence.js','openIntelSides'],
+            ['js/ui/science.js','personalBlock']]){
+            const re=new RegExp('(<script type="text/plain" id="[^"]+" data-source="'+file.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'">)([^<]+)(</script>)');
+            const match=original.match(re);
+            if(!match) throw new Error('missing packed payload '+file);
+            const text=zlib.gunzipSync(Buffer.from(match[2],'base64')).toString('utf8')+'\nwindow.__packedTamper = true;\n';
+            const altered=zlib.gzipSync(Buffer.from(text)).toString('base64');
+            const brokenFile=path.join(dir,'broken.html');
+            fs.writeFileSync(brokenFile,original.replace(re,(_,a,_b,c)=>a+altered+c));
+            const broken=await ctx.newPage();
+            await broken.evaluateOnNewDocument(()=>{
+              window.__packedViolations=[];
+              document.addEventListener('securitypolicyviolation',e=>window.__packedViolations.push(e.effectiveDirective));
+            });
+            await broken.goto(pathToFileURL(brokenFile).href,{waitUntil:'load',timeout:45000});
+            await broken.waitForFunction(()=>window.__packedViolations?.length>0,{timeout:10000});
+            const result=await broken.evaluate(n=>({executed:!!window.__packedTamper,
+              defined:n==='TA' ? typeof TA : n==='TSC' ? typeof TSC : n==='TSC2' ? typeof TSC2 : typeof window[n], violations:window.__packedViolations}),name);
+            check(file+': Chromium CSP blocks a changed compressed script',!result.executed && result.defined==='undefined' &&
+              result.violations.some(x=>x.startsWith('script-src')),JSON.stringify(result));
+            await broken.close();
+          }
+        } finally { fs.rmSync(dir,{recursive:true,force:true}); }
+      }
+    }
     check('no uncaught browser errors during the notice journeys',errors.length===0,errors.join('; '));
   } finally { await ctx.close(); await browser.close(); }
   console.log('\n'+passed+' passed, '+failed+' failed');

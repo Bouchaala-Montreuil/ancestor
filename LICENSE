@@ -59,8 +59,12 @@ which travel with the work:
   4. The meshoptimizer decoder, by Arseny Kapoulkine — MIT License. Its
      copyright and permission notice are at app/assets/MESHOPT-LICENSE.txt.
 
-The two software notices are included in the vendored 3D bundle, and the
-software, font and anatomy notices are embedded in both app distributions.
+  5. fflate, by Arjun Barrett — MIT License. Its copyright and permission
+     notice are at app/assets/FFLATE-LICENSE.txt. The inflater is bundled in
+     the standalone distribution.
+
+The Three.js and meshoptimizer notices are included in the vendored 3D bundle;
+all software, font and anatomy notices are embedded in both app distributions.
 They are available offline in Me → Data → Third-party licences. These notices
 are not a substitute for legal review of distribution and share-alike terms.
 

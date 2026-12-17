@@ -71,7 +71,11 @@ function printLastDone(state, exId){
     if (!ex) continue;
     const set = (ex.sets || []).filter(s => !s.skipped && !s.warmup)[0];
     if (!set) continue;
-    return { date: sessions[i].date, text: formatSet(set, EX_BY_ID[exId], state.profile) };
+    const movement=EX_BY_ID[exId];
+    if(exerciseUsesRecordedLoad(movement,[set]) && !sessionLoadMatches(sessions[i],state.profile.unit,true))
+      return {date:sessions[i].date,text:t('intel.unitHistoryWithheld')};
+    return { date: sessions[i].date, text: formatSet(set, movement, state.profile),
+      unitAssumed:sessions[i].loadUnit==null && exerciseUsesRecordedLoad(movement,[set]) };
   }
   return null;
 }
@@ -122,10 +126,9 @@ function printSheet(state, now, opts){
 
   /* A logged session does not need a programme to still exist: someone who
      rebuilt or deleted their plan keeps their history, and their paper. */
-  const done = o.sessionId
-    ? (state.sessions || []).filter(x => x.id === o.sessionId)[0] || null
-    : null;
-  if (o.sessionId && !done) {
+  const wantsSession = o.sessionId !== undefined || Number.isInteger(o.sessionIndex);
+  const done = wantsSession ? sessionRecord(state,o.sessionId,o.sessionIndex) : null;
+  if (wantsSession && !done) {
     return '<div class="sheet sheet-empty"><p class="sheet-cap">' + esc(t('pa.noSession')) + '</p></div>';
   }
   if (!done && (!plan || !plan.sessions || !plan.sessions.length)) {
@@ -158,9 +161,9 @@ function printSheet(state, now, opts){
     day = sessions.filter(x => x.id === o.planId)[0] || (recommended && recommended.session) || sessions[0];
     dayIndex = sessions.indexOf(day);
     exIds = (day.exercises || []).map(e => e.id);
-    d = decide(state, exIds, now);
+    d = decidePlan(state, day, now);
     shown = displayState(d.state);
-    pct = Math.max(0, Math.min(100, Math.round((d.ratio || 0) * 100 / 5) * 5));
+    pct = d.ratio === null ? null : Math.max(0, Math.min(100, Math.round(d.ratio * 100 / 5) * 5));
     minutes = estimatedMinutes(day, plan.restSec);
   }
 
@@ -209,14 +212,18 @@ function printSheet(state, now, opts){
        the sheet never invents the part a person would have written. */
     const startedAt = done.startedAt || done.date || now;
     const endedAt = (done.durationMs && done.startedAt) ? done.startedAt + done.durationMs : null;
-    const bwEntry = (state.bodyweights || [])
-      .filter(b => b.date <= (done.date || now))
-      .sort((a, b) => b.date - a.date)[0];
+    const bwEntries = (state.bodyweights || [])
+      .filter(b => b && Number.isFinite(b.date) && b.date>0 && b.date <= (done.date || now))
+      .sort((a, b) => b.date - a.date);
+    const bwEntry=bwEntries[0];
+    const bwUsable=bwEntry && bwEntries.filter(b=>b.date===bwEntry.date).length===1 && bodyweightUnitMatches(bwEntry,p.unit,true) &&
+      typeof bwEntry.w==='number' && Number.isFinite(bwEntry.w) && bwEntry.w>0;
     const known = {
       'pa.date': dateLabel(done.date || now),
       'pa.start': hhmm(startedAt),
       'pa.end': endedAt ? hhmm(endedAt) : '',
-      'pa.bw': bwEntry ? Math.round(bwEntry.w * 10) / 10 + ' ' + (p.unit || 'kg') : '',
+      'pa.bw': bwUsable ? Math.round(bwEntry.w * 10) / 10 + ' ' + p.unit +
+        (bwEntry.unit==null ? ' ('+t('intel.weightTrendAssumed')+')' : '') : bwEntry ? t('intel.weightUnitUnknown') : '',
       'pa.feel': ''
     };
     h += '<div class="sheet-fill">' +
@@ -250,7 +257,7 @@ function printSheet(state, now, opts){
   /* On the form this block is the recommendation. On a record it is the
      outcome, and the two things it may never do are claim a recommendation
      after the fact or dress a partial session as a complete one. */
-  h += '<div class="sheet-verdict ' + (done ? 's-' + (recordOutcome(done, day).complete ? 'train' : 'modify') : 's-' + shown) + '">';
+  h += '<div class="sheet-verdict ' + (done ? 's-' + (recordOutcome(done).complete === true ? 'train' : 'modify') : 's-' + shown) + '">';
   if (!done) {
     let why = '';
     if (d.reasons && d.reasons.length) {
@@ -260,20 +267,21 @@ function printSheet(state, now, opts){
     h += '<div><span class="sheet-lab">' + esc(t('decision.label')) + '</span>' +
          '<div class="sheet-state">' + esc(t('decision.' + shown)) + '</div>' +
          why + '</div>' +
-         '<div class="sheet-vright"><b>' + pct + '%</b>' +
-         esc(t('readiness.label')) + '<br>~' + minutes + ' min<br>RIR ' +
-         esc(String((day.exercises[0] && day.exercises[0].rir) || 0)) +
+         '<div class="sheet-vright"><b>' + (pct === null ? '—' : pct + '%') + '</b>' +
+         esc(t('readiness.label')) + '<br>~' + (minutes === null ? '—' : minutes) + ' min<br>RIR ' +
+         esc(String(validPlanExercise(day.exercises[0]) ? day.exercises[0].rir : '—')) +
          '</div>';
   } else {
-    const out = recordOutcome(done, day);
+    const out = recordOutcome(done);
     const vol = sessionTotalVolume(done, state);
     const mins = done.durationMs ? Math.max(1, Math.round(done.durationMs / 60000)) : null;
-    h += '<div><span class="sheet-lab">' + esc(t('pa.outcome')) + '</span>' +
-         '<div class="sheet-state">' + esc(t(out.complete ? 'pa.done' : 'pa.partial')) + '</div>' +
+    h += '<div><span class="sheet-lab">' + esc(t('pa.recordedOutcome')) + '</span>' +
+         '<div class="sheet-state">' + esc(t(out.complete === null ? 'pa.recorded' : out.complete ? 'pa.done' : 'pa.partial')) + '</div>' +
          '<div class="sheet-why"><span>' +
-           esc(t('pa.setsDone', { d: out.setsDone, p: out.setsPlanned })) + '</span>' +
+           esc(out.complete === null ? t(out.unknownPlan ? 'pa.planUnknown' : 'pa.exerciseUnknown', {n:out.setsDone})
+             : t('pa.plannedCredit', { d:out.setsCredited, p:out.setsPlanned })) + '</span>' +
          '</div></div>' +
-         '<div class="sheet-vright"><b>' + out.pct + '%</b>' +
+         '<div class="sheet-vright"><b>' + (out.pct === null ? '—' : out.pct + '%') + '</b>' +
          esc(t('progress.sets')) + '<br>' +
          (mins ? esc(t('done.duration')) + ' ' + mins + ' ' + esc(t('log.unit.min')) : '—') + '<br>' +
          (vol !== null && vol > 0 ? Math.round(vol).toLocaleString() + ' ' + esc(p.unit || 'kg') : '—') +
@@ -295,21 +303,28 @@ function printSheet(state, now, opts){
          '<th class="c-rir">' + esc(t('pa.rir')) + '</th><th>' + esc(t('pa.notes')) + '</th>' +
          '</tr></thead><tbody>';
     (day.exercises || []).forEach((e, i) => {
-      const ex = EX_BY_ID[e.id];
+      const ex = e && EX_BY_ID[e.id];
+      if(!validPlanExercise(e)){
+        const name = ex ? t('ex.'+e.id) : (e && typeof e.id === 'string' ? e.id : '—');
+        h += '<tr><td class="c-idx">' + (i + 1 < 10 ? '0' : '') + (i + 1) + '</td>' +
+          '<td colspan="7">' + esc(t('intel.planInvalidEntry',{exercise:name})) + '</td></tr>';
+        return;
+      }
       const last = printLastDone(state, e.id);
-      const range = ex ? targetRangeText(ex) : numExpr(e.reps ? e.reps[0] + '–' + e.reps[1] : '');
+      const range = ex ? targetRangeText(ex, e, p.unit || 'kg') : numExpr(e.reps ? e.reps[0] + '–' + e.reps[1] : '');
       const unit = ex ? exTargetRange(ex).unit : 'reps';
-      /* A hold or a carry is not prescribed a lifting cadence: printing
-         "4 · 0 · 4" next to a 40-second plank would be inventing instruction. */
-      const tempo = (unit === 'time' || unit === 'distance') ? '—' : '4 · 0 · 4';
+      /* No tempo is stored in the plan. Leave a writable box for rep work;
+         a hold or a distance effort has no lifting cadence to fill in. */
+      const tempo = (unit === 'time' || unit === 'distance') ? '—' : '<span class="box"></span>';
       h += '<tr>' +
            '<td class="c-idx">' + (i + 1 < 10 ? '0' : '') + (i + 1) + '</td>' +
            '<td class="c-name">' + esc(t('ex.' + e.id)) +
              '<small>' + (last
-                ? esc(t('pa.last')) + ' ' + esc(dateLabel(last.date)) + ' · ' + esc(last.text)
+                ? esc(t('pa.last')) + ' ' + esc(dateLabel(last.date)) + ' · ' + esc(last.text) +
+                  (last.unitAssumed ? ' · ' + esc(t('intel.unitLegacyAssumed')) : '')
                 : esc(t('pa.rest')) + ' ' + (plan.restSec || 120) + 's') + '</small></td>' +
            '<td class="c-mono">' + esc(numExpr(e.sets + ' × ' + range)) + '</td>' +
-           '<td class="c-mono">' + esc(tempo) + '</td>' +
+           '<td class="c-mono">' + tempo + '</td>' +
            '<td><span class="box"></span></td>' +
            '<td><span class="box"></span></td>' +
            '<td class="c-rir"><span class="box rir"></span></td>' +
@@ -338,21 +353,27 @@ function printSheet(state, now, opts){
       const ex = EX_BY_ID[e.id];
       const all = e.sets || [];
       const work = workingSets(all);
-      const skipped = all.filter(x => x && x.skipped).length;
-      const target = printTargetFor(e, day, ex);
-      const vol = ex ? setsVolume(all, ex, p) : null;
+      const savedSkips = Number.isInteger(e.skippedCount) && e.skippedCount > 0 ? e.skippedCount : 0;
+      const skipped = Math.max(savedSkips, all.filter(x => x && x.skipped).length);
+      const target = printTargetFor(e, ex, p.unit || 'kg');
+      const usable=ex && (!exerciseUsesRecordedLoad(ex,work) || sessionLoadMatches(done,p.unit,true));
+      const vol = usable ? setsVolume(all, ex, p) : null;
       let cell = '';
       if (!work.length) {
         cell = '<span class="sheet-none">' + esc(t('pa.nothingLogged')) + '</span>';
-      } else {
+      } else if(ex && !usable){
+        cell = '<span class="sheet-none">' + esc(t('intel.unitHistoryWithheld')) + '</span>';
+      } else if(ex){
         cell = work.map(s => '<span class="ln">' + esc(formatSet(s, ex, p)) + '</span>').join('');
+      } else {
+        cell = '<span class="sheet-none">' + esc(t('pa.exerciseUnknown', {n:work.length})) + '</span>';
       }
       if (skipped) {
         cell += '<span class="ln sheet-none">' + esc(t('pa.skippedSets', { n: skipped })) + '</span>';
       }
       h += '<tr>' +
            '<td class="c-idx">' + (i + 1 < 10 ? '0' : '') + (i + 1) + '</td>' +
-           '<td class="c-name">' + esc(t('ex.' + e.id)) +
+           '<td class="c-name">' + esc(ex ? t('ex.' + e.id) : e.id) +
              (e.note ? '<small>' + esc(e.note) + '</small>' : '') + '</td>' +
            '<td class="c-mono">' + esc(target) + '</td>' +
            '<td class="c-sets">' + cell + '</td>' +
@@ -365,6 +386,9 @@ function printSheet(state, now, opts){
       h += '<tr><td colspan="5" class="c-mono">' + esc(t('pa.nothingLogged')) + '</td></tr>';
     }
     h += '</tbody></table>';
+    if(done.loadUnit==null && sessionLoadMatches(done,p.unit,true) && (done.exercises || []).some(e=>{
+      const ex=e && EX_BY_ID[e.id]; return ex && exerciseUsesRecordedLoad(ex,workingSets(e.sets));
+    })) h += '<p class="sheet-cap">'+esc(t('intel.unitLegacyAssumed'))+'</p>';
   }
   h += '</div>';
 
@@ -445,38 +469,39 @@ function printSheet(state, now, opts){
 
 /* ------------------------------------------------------------- THE OUTCOME
    How a logged session compares to what it was asked to do. Only measured
-   against the prescription stored on the session itself (`e.plan`, written
-   when the session started) or the plan day it came from — never against a
-   plan that has since been rebuilt, which would grade the person against a
-   target they were never given. */
-function printTargetFor(entry, day, ex){
+   against the prescription stored on the session itself (`e.plan`), never
+   today's potentially rebuilt plan. New logs include unperformed planned
+   rows; old logs can only cover the rows they actually retained. */
+function printTargetFor(entry, ex, displayUnit){
   const p = entry && entry.plan;
-  if (p && p.sets) {
-    const range = (p.reps && p.reps.length)
-      ? numExpr(p.reps[0] === p.reps[1] ? String(p.reps[0]) : p.reps[0] + '–' + p.reps[1])
-      : (ex ? targetRangeText(ex) : '');
-    return numExpr(p.sets + ' × ' + range + (ex && exTargetRange(ex).unit === 'reps' ? ' ' + t('log.repsShort') : ''));
+  if(!ex || !p || !Number.isInteger(p.sets) || p.sets <= 0) return '—';
+  const r = p.reps;
+  let range = '—';
+  if(Array.isArray(r) && r.length >= 2 && Number.isFinite(r[0]) && Number.isFinite(r[1]) && r[0] > 0 && r[1] >= r[0]){
+    range = formatTargetRange({lo:r[0], hi:r[1], unit:exTargetRange(ex).unit}, displayUnit || unit());
   }
-  const dayEx = day && (day.exercises || []).filter(x => x.id === entry.id)[0];
-  if (dayEx) {
-    const range = ex ? targetRangeText(ex) : numExpr(dayEx.reps ? dayEx.reps[0] + '–' + dayEx.reps[1] : '');
-    return numExpr(dayEx.sets + ' × ' + range);
-  }
-  return '—';
+  return numExpr(p.sets + ' × ' + range);
 }
 
-function recordOutcome(done, day){
-  let setsDone = 0, setsPlanned = 0;
+function recordOutcome(done){
+  let setsDone = 0, setsPlanned = 0, credited = 0, complete = true;
+  let unknownPlan = !(done.exercises || []).length, unknownExercise = false;
   (done.exercises || []).forEach(e => {
-    setsDone += workingSets(e.sets).length;
-    const p = e.plan && e.plan.sets;
-    const dayEx = day && (day.exercises || []).filter(x => x.id === e.id)[0];
-    setsPlanned += (p || (dayEx && dayEx.sets) || workingSets(e.sets).length);
+    const work = workingSets(e.sets), ex = EX_BY_ID[e.id];
+    if(!ex) unknownExercise = true;
+    const performed = ex ? work.filter(st => isSetComplete(st, ex)).length : 0;
+    setsDone += performed;
+    const n = e.plan && e.plan.sets;
+    if(Number.isInteger(n) && n >= 0 && (n > 0 || performed === 0)){
+      setsPlanned += n;
+      credited += Math.min(performed, n);
+      if(performed < n) complete = false;
+    } else unknownPlan = true;
   });
-  const pct = setsPlanned
-    ? Math.max(0, Math.min(100, Math.round(setsDone / setsPlanned * 100 / 5) * 5))
-    : 0;
-  return { setsDone: setsDone, setsPlanned: setsPlanned, pct: pct, complete: setsDone >= setsPlanned };
+  if(unknownPlan || unknownExercise || setsPlanned === 0)
+    return {setsDone:setsDone, setsPlanned:null, setsCredited:null, pct:null, complete:null, unknownPlan:unknownPlan || setsPlanned === 0};
+  const pct = Math.min(complete ? 100 : 99, Math.round(credited / setsPlanned * 100));
+  return {setsDone:setsDone, setsPlanned:setsPlanned, setsCredited:credited, pct:pct, complete:complete};
 }
 
 /* ------------------------------------------------------------- THE ACTION
@@ -491,8 +516,8 @@ function openPrintCard(planId){
 /* The other half of the action: a session that is already in the log. The
    document is built from the session, so it prints the same sheet a year
    later — the log does not change under it. */
-function openPrintRecord(sessionId){
-  return printDocument({ sessionId: sessionId }, 'pa.noSession');
+function openPrintRecord(sessionId, sessionIndex){
+  return printDocument({ sessionId: sessionId, sessionIndex:sessionIndex }, 'pa.noSession');
 }
 
 function printDocument(opts, emptyKey){

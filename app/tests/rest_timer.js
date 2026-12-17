@@ -337,16 +337,15 @@ async function advance(page, ms){
           startedAt:ACTIVE.startedAt,durationMs:0,exercises:[]});
         saveState(); finishSession();
       });
-      const duplicate = await page.evaluate(() => ({active:!!ACTIVE,rest:!!REST,draft:!!localStorage.getItem(DRAFT_KEY)}));
+      const duplicate = await page.evaluate(() => ({active:!!ACTIVE,rest:!!REST,draft:localStorage.getItem(DRAFT_KEY),count:getState().sessions.length}));
       await reload(page);
-      check('finishing an already-saved workout also stops its rest',
-        !duplicate.active && !duplicate.rest && !duplicate.draft && await page.evaluate(() => !ACTIVE && !REST), JSON.stringify(duplicate));
+      check('an already-saved workout stops its rest but keeps the potentially different draft without duplication',
+        duplicate.active && !duplicate.rest && !!duplicate.draft && duplicate.count===1 &&
+        await page.evaluate(raw => !!ACTIVE && !REST && localStorage.getItem(DRAFT_KEY)===raw && getState().sessions.length===1,duplicate.draft), JSON.stringify(duplicate));
       await ctx.close();
     }
     {
       const {ctx,page} = await fresh(); await click(page, '[data-act="startRest"]');
-      let discardDialogs = 0;
-      page.once('dialog', async dialog => { discardDialogs++; await dialog.accept(); });
       await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
       const beforeDiscard = await page.evaluate(() => ({
         bar:document.querySelector('.restbar').getBoundingClientRect().top,
@@ -354,14 +353,16 @@ async function advance(page, ms){
       check('workout actions immediately scroll clear of a newly started rest',
         beforeDiscard.button <= beforeDiscard.bar+1, JSON.stringify(beforeDiscard));
       await click(page, '[data-act="discardSession"]');
+      const discardReview = await page.$eval('[data-action-review]', el => el.textContent);
+      await click(page, '[data-act="confirmActionReview"]');
       await page.waitForFunction(() => !ACTIVE, {timeout:1500}).catch(() => {});
       const afterDiscard = await page.evaluate(() => ({active:!!ACTIVE, rest:!!REST, raw:!!localStorage.getItem(DRAFT_KEY),
         focus:document.activeElement?.outerHTML, button:document.querySelector('[data-act="discardSession"]')?.getBoundingClientRect().toJSON()}));
       await reload(page);
       const afterReload = await page.evaluate(() => ({active:!!ACTIVE, rest:!!REST, raw:!!localStorage.getItem(DRAFT_KEY)}));
-      check('discarding a workout also removes its rest timer',
-        discardDialogs === 1 && !afterDiscard.active && !afterDiscard.rest && !afterDiscard.raw &&
-        !afterReload.active && !afterReload.rest && !afterReload.raw, JSON.stringify({discardDialogs,beforeDiscard,afterDiscard,afterReload}));
+      check('discarding a workout after review also removes its rest timer',
+        /discard/i.test(discardReview) && !afterDiscard.active && !afterDiscard.rest && !afterDiscard.raw &&
+        !afterReload.active && !afterReload.rest && !afterReload.raw, JSON.stringify({discardReview,beforeDiscard,afterDiscard,afterReload}));
       await ctx.close();
     }
 
@@ -369,12 +370,14 @@ async function advance(page, ms){
       const {ctx,page} = await fresh(); await click(page, '[data-act="startRest"]');
       await click(page, '#nav [data-nav="profile"]');
       await page.evaluate(() => document.querySelectorAll('#screenBody details').forEach(d => { d.open = true; }));
-      let confirmations = 0;
-      page.on('dialog', async dialog => { confirmations++; await dialog.accept(); });
       await click(page, '[data-act="doErase"]');
+      const first=await page.evaluate(()=>!!document.querySelector('#sheetHost [data-act="advanceErase"]'));
+      await click(page, '#sheetHost [data-act="advanceErase"]');
+      const second=await page.evaluate(()=>!!document.querySelector('#sheetHost [data-act="confirmErase"]'));
+      await click(page, '#sheetHost [data-act="confirmErase"]');
       await page.waitForFunction(() => !ACTIVE && !REST, {timeout:3000});
       check('erasing app data stops the active rest as well as deleting its draft',
-        confirmations === 2 && await page.evaluate(() => !localStorage.getItem(DRAFT_KEY) && !getState().onboarded));
+        first && second && await page.evaluate(() => !localStorage.getItem(DRAFT_KEY) && !getState().onboarded));
       await ctx.close();
     }
 

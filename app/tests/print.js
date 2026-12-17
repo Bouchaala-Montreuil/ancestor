@@ -286,14 +286,14 @@ const SEED = `
     chk('a session missing sets reads Partial, not Done',
         /Partial/i.test(rroot.querySelector('.sheet-state').textContent),
         rroot.querySelector('.sheet-state').textContent.trim());
-    chk('and it says by how much', /\d+ of \d+ sets/i.test(rroot.querySelector('.sheet-why').textContent),
+    chk('and it names the planned sets credited', /\d+ of \d+ planned sets credited/i.test(rroot.querySelector('.sheet-why').textContent),
         rroot.querySelector('.sheet-why').textContent.replace(/\s+/g, ' ').trim());
-    chk('the percentage is the sets done over the sets asked for, in fives',
+    chk('the percentage is the credited sets over the sets asked for, to the nearest percent',
         (() => {
           const pctTxt = rroot.querySelector('.sheet-vright b').textContent;
           const m = /(\d+) of (\d+)/.exec(rroot.querySelector('.sheet-why').textContent);
           if (!m) return false;
-          const want = Math.round((+m[1] / +m[2]) * 100 / 5) * 5;
+          const want = Math.round((+m[1] / +m[2]) * 100);
           return pctTxt === want + '%';
         })(), rroot.querySelector('.sheet-vright b').textContent);
     chk('one row per exercise', rroot.querySelectorAll('.sheet-record-table tbody tr').length ===
@@ -354,8 +354,12 @@ const SEED = `
     })()`);
     chk('a session whose plan no longer exists still prints',
         /Deleted split/.test(orphan) && /sheet-record-table/.test(orphan));
-    chk('…and its target falls back to the exercise’s own range, not to today’s plan',
-        !/3 × 6–10/.test(orphan));
+    const orphanRoot = new JSDOM(orphan).window.document;
+    chk('…and its missing prescription stays unknown rather than borrowing a range',
+        orphanRoot.querySelector('.sheet-record-table tbody .c-mono').textContent.trim() === '—' &&
+        /Recorded/i.test(orphanRoot.querySelector('.sheet-state').textContent) &&
+        /planned counts unavailable/i.test(orphanRoot.querySelector('.sheet-why').textContent) &&
+        orphanRoot.querySelector('.sheet-vright b').textContent.trim() === '—');
 
     const lost = window.eval("printSheet(getState(), Date.now(), { sessionId:'nope' })");
     chk('an id that is not in the log prints an empty state, not a crash',
@@ -379,6 +383,82 @@ const SEED = `
       CURRENT_LANG = prev; return h;
     })()`);
     chk('the Arabic record prints right to left', /class="sheet[^"]*" dir="rtl"/.test(arRec));
+  }
+
+  group('Prescriptions, unknown history and recorded-exercise outcomes');
+  {
+    const papers = window.eval(`(() => {
+      const s = JSON.parse(JSON.stringify(getState())), now = Date.now();
+      s.profile.unit = 'kg';
+      s.plan = {restSec:120, sessions:[{id:'P', name:'Actual plan', focus:['chest'], exercises:[
+        {id:'bb-bench', sets:3, reps:[4,7], rir:3},
+        {id:'plank', sets:2, reps:[25,35], rir:2},
+        {id:'farmer-carry', sets:2, reps:[35,55], rir:2}]}]};
+      const row = (id, plan, sets) => ({id, plan, sets});
+      s.sessions = [
+        {id:'past', date:now-1000, planId:'P', exercises:[
+          row('plank', {sets:2,reps:[30,40]}, [{t:35},{t:20,warmup:true}]),
+          row('farmer-carry', {sets:2,reps:[25,45]}, [{d:30}])]},
+        {id:'legacy', date:now-2000, planId:'P', exercises:[row('bb-bench', null, [{w:50,r:7}])]},
+        {id:'mixed', date:now-3000, planId:'P', exercises:[
+          row('bb-bench', {sets:1,reps:[4,7]}, [{w:50,r:7}]), row('plank', null, [{t:30}])]},
+        {id:'excess', date:now-4000, planId:'P', exercises:[
+          row('bb-bench', {sets:3,reps:[4,7]}, [{w:50,r:7}]),
+          row('farmer-carry', {sets:3,reps:[25,45]}, Array.from({length:5},()=>({d:30})))]},
+        {id:'subset', date:now-5000, planId:'P', exercises:[row('bb-bench', {sets:1,reps:[4,7]}, [{w:50,r:7}])]},
+        {id:'rangeMissing', date:now-6000, planId:'P', exercises:[row('bb-bench', {sets:3}, [{w:50,r:7}])]},
+        {id:'invalid', date:now-7000, planId:'P', exercises:[row('bb-bench', {sets:1,reps:[4,7]}, [{w:50,r:null}])]},
+        {id:'unknown', date:now-8000, planId:'P', exercises:[row('unknown-exercise', {sets:1,reps:[4,7]}, [{w:50,r:7}])]}
+      ];
+      const form=printSheet(s,now,{planId:'P'});
+      const record=id=>printSheet(s,now,{sessionId:id});
+      const metric=record('past'), legacy=record('legacy'), mixed=record('mixed'), excess=record('excess'), subset=record('subset'), missing=record('rangeMissing'), invalid=record('invalid'), unknown=record('unknown');
+      s.profile.unit='lb'; const imperialForm=printSheet(s,now,{planId:'P'}), imperialRecord=record('past');
+      const localised=LANGS.map(l=>{CURRENT_LANG=l; const doc=record('legacy'); return {l, doc, label:t('pa.recordedOutcome'), missing:t('pa.planUnknown',{n:1})};});
+      CURRENT_LANG='en';
+      return {form,metric,legacy,mixed,excess,subset,missing,invalid,unknown,imperialForm,imperialRecord,localised};
+    })()`);
+    const docFor = html => new JSDOM(html).window.document;
+    const rows = html => [...docFor(html).querySelectorAll('.sheet-table tbody tr')].map(r=>r.textContent.replace(/\s+/g,' ').trim());
+    const formRows=rows(papers.form), recordRows=rows(papers.metric), imperialRows=rows(papers.imperialRecord);
+    chk('a blank form uses the saved rep, timed and distance ranges',
+      /3 × 4–7/.test(formRows[0]) && /2 ×.*25–35.*s/.test(formRows[1]) && /2 ×.*35–55.*m/.test(formRows[2]),formRows.join(' | '));
+    const formDoc=docFor(papers.form), tempoCells=[...formDoc.querySelectorAll('.sheet-table tbody tr')].map(r=>r.cells[3]);
+    chk('the form leaves an unprescribed rep tempo blank and does not assign a cadence to holds or distance',
+      !!tempoCells[0].querySelector('.box') && tempoCells[1].textContent.trim()==='—' && tempoCells[2].textContent.trim()==='—' && !papers.form.includes('4 · 0 · 4'));
+    chk('timed and distance records print their saved ranges instead of the changed current plan',
+      /30–40.*s/.test(recordRows[0]) && /25–45.*m/.test(recordRows[1]) && !/35–55/.test(recordRows[1]),recordRows.join(' | '));
+    chk('imperial forms and records convert saved metres to feet rather than relabelling them',
+      /114\.8–180\.4.*ft/.test(rows(papers.imperialForm)[2]) && /82–147\.6.*ft/.test(imperialRows[1]),
+      rows(papers.imperialForm)[2] + ' | ' + imperialRows[1]);
+    const legacy=docFor(papers.legacy), mixed=docFor(papers.mixed), missing=docFor(papers.missing);
+    chk('a legacy record cannot borrow a current-plan target or claim completion',
+      legacy.querySelector('.sheet-record-table tbody .c-mono').textContent.trim()==='—' &&
+      /Recorded/.test(legacy.querySelector('.sheet-state').textContent) &&
+      /planned counts unavailable/.test(legacy.querySelector('.sheet-why').textContent) && legacy.querySelector('.sheet-vright b').textContent.trim()==='—');
+    chk('one unknown planned count makes the combined outcome unknown',
+      /Recorded/.test(mixed.querySelector('.sheet-state').textContent) && mixed.querySelector('.sheet-vright b').textContent.trim()==='—');
+    chk('a known historical count without a saved range prints the count but not an invented range',
+      /3 × —/.test(missing.querySelector('.sheet-record-table tbody .c-mono').textContent));
+    const invalid=docFor(papers.invalid), unknown=docFor(papers.unknown);
+    chk('an incomplete historical set cannot be credited as completed',
+      /Partial/.test(invalid.querySelector('.sheet-state').textContent) &&
+      /0 of 1 planned sets credited/.test(invalid.querySelector('.sheet-why').textContent));
+    chk('an unknown movement leaves completion unknown even with a saved count',
+      /Recorded/.test(unknown.querySelector('.sheet-state').textContent) &&
+      /exercise details unavailable/.test(unknown.querySelector('.sheet-why').textContent) &&
+      unknown.querySelector('.sheet-vright b').textContent.trim()==='—');
+    const excess=docFor(papers.excess), subset=docFor(papers.subset);
+    chk('extra sets on one movement cannot mask a shortfall on another',
+      /Partial/.test(excess.querySelector('.sheet-state').textContent) &&
+      /4 of 6 planned sets credited/.test(excess.querySelector('.sheet-why').textContent) &&
+      excess.querySelector('.sheet-vright b').textContent.trim()==='67%');
+    chk('completion is explicitly scoped to recorded exercises, not omitted movements',
+      /recorded exercises/i.test(subset.querySelector('.sheet-lab').textContent) &&
+      /Done/.test(subset.querySelector('.sheet-state').textContent));
+    chk('unknown-outcome wording and scope are present in all seven languages',
+      papers.localised.length===7 && papers.localised.every(x=>x.label && x.missing &&
+        x.doc.includes(x.label) && x.doc.includes(x.missing) && !/pa\.(recordedOutcome|planUnknown)/.test(x.doc)));
   }
 
   group('10. The record is reachable from both places a session ends up');

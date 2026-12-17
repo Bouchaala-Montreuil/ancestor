@@ -331,7 +331,7 @@ const EX = [
  avoid:['lowerback'], subs:['dead-hang','wrist-curl']}
 ];
 
-const EX_BY_ID = {};
+const EX_BY_ID = Object.create(null);
 EX.forEach(e => { EX_BY_ID[e.id] = e; });
 
 /* Contribution weight of a muscle in an exercise (0 if not listed) */

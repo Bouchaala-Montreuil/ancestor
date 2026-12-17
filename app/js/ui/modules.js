@@ -158,12 +158,13 @@ function modulePersonalNote(m){
            esc(t('modA.personalNote')) + '</span></div>';
     }
   } else if(m.id === 'adaptation-recovery'){
-    const ss = sleepStats(st.sleep, Date.now(), 7);
-    if(ss.avg !== null){
+    const sleep = sleepInput(st, Date.now()), ss = sleep.stats;
+    if(sleep.source === 'logged'){
       h += '<p class="body-sm mb-2">' +
            esc(t('why.dec.sleep', { h: Math.round(ss.avg*10)/10, n: ss.n })) + '</p>';
     } else {
-      h += '<p class="body-sm mb-0">' + esc(t('modC.personalNone')) + '</p>';
+      h += '<p class="body-sm mb-0">' + esc(sleep.source === 'usual'
+        ? t('sleep.usualWarning', {h:sleep.hours}) : t('modC.personalNone')) + '</p>';
     }
   } else {
     const bw = st.profile && st.profile.bodyweight;

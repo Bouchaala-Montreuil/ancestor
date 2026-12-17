@@ -12,6 +12,7 @@ const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'ancestor-data-test-'));
 const files = {};
 for(const [name, value] of Object.entries({
   invalid: '[]', newer: JSON.stringify({version:99, profile:{}, sessions:[]}),
+  badUnit: JSON.stringify({version:3,profile:{unit:'stone'},sessions:[{id:'wrong-unit',date:1700000000000,exercises:[]}]}),
   legacy: JSON.stringify({version:2, profile:{name:'Legacy',extra:'kept'}, sessions:[{
     id:'legacy-session',date:1700000000000,exercises:[{id:'unknown-exercise-42',
       custom:'keep me',sets:[{w:47,r:7,rir:2,customSet:'keep set'}]}]}],
@@ -41,6 +42,11 @@ async function chooseFile(page, file){
 }
 async function waitToast(page, key){
   await page.waitForFunction(k => document.getElementById('toast')?.textContent === t(k), {timeout:10000}, key);
+}
+async function erase(page){
+  await click(page,'[data-act="doErase"]');
+  await click(page,'#sheetHost [data-act="advanceErase"]');
+  await click(page,'#sheetHost [data-act="confirmErase"]');
 }
 async function readMirror(page){
   return page.evaluate(() => new Promise((resolve,reject) => {
@@ -140,30 +146,40 @@ async function waitMirror(page){
       check('real file picker reports a newer backup and leaves the original on disk',
         state.ids.includes('original')&&state.raw.sessions.some(x=>x.id==='original')&&state.raw.version===3,JSON.stringify(state));
 
-      let dialog = new Promise(resolve => page.once('dialog', async d=>{const msg=d.message();await d.dismiss();resolve(msg);}));
-      await chooseFile(page,files.legacy); const cancelText=await dialog;
-      state=await page.evaluate(()=>({ids:getState().sessions.map(s=>s.id),disk:JSON.parse(localStorage.getItem(STORE_KEY)).sessions.map(s=>s.id)}));
+      const beforeBadUnit=await page.evaluate(()=>({disk:localStorage.getItem(STORE_KEY),mem:JSON.stringify(getState())}));
+      await chooseFile(page,files.badUnit);await waitToast(page,'data.importInvalid');
+      state=await page.evaluate(()=>({disk:localStorage.getItem(STORE_KEY),mem:JSON.stringify(getState()),
+        review:!!document.querySelector('#sheetHost [data-act="confirmImport"]')}));
+      check('a real file with an explicit unsupported profile unit is rejected before confirmation without changing the log',
+        state.disk===beforeBadUnit.disk && state.mem===beforeBadUnit.mem && !state.review,JSON.stringify(state));
+
+      await chooseFile(page,files.legacy);await page.waitForSelector('#sheetHost [data-act="confirmImport"]',{visible:true});
+      const cancelText=await page.evaluate(()=>{const d=document.querySelector('#sheetHost [role="dialog"]');return {
+        text:d.textContent,focus:document.activeElement?.hasAttribute('data-import-cancel'),
+        description:d.getAttribute('aria-describedby'),selected:t('data.importSelected',{name:'legacy.json'})};});
+      await page.keyboard.press('Escape');
+      state=await page.evaluate(()=>({ids:getState().sessions.map(s=>s.id),disk:JSON.parse(localStorage.getItem(STORE_KEY)).sessions.map(s=>s.id),
+        closed:!document.querySelector('#sheetHost [role="dialog"]')}));
       check('canceling the actual replacement confirmation keeps both copies',
-        /replace/i.test(cancelText)&&state.ids.includes('original')&&state.disk.includes('original'),JSON.stringify(state));
+        /replace/i.test(cancelText.text)&&cancelText.text.includes(cancelText.selected)&&cancelText.focus &&
+        cancelText.description==='import-confirm-copy' && state.closed && state.ids.includes('original')&&state.disk.includes('original'),JSON.stringify(state));
 
       await page.evaluate(()=>{
         window.__originalSet=Storage.prototype.setItem;
         Storage.prototype.setItem=function(k,v){if(k===STORE_KEY)throw new Error('quota');return window.__originalSet.call(this,k,v);};
       });
-      dialog = new Promise(resolve => page.once('dialog', async d=>{await d.accept();resolve();}));
-      await chooseFile(page,files.legacy); await dialog; await waitToast(page,'data.importWrite');
+      await chooseFile(page,files.legacy);await click(page,'#sheetHost [data-act="confirmImport"]');await waitToast(page,'data.importWrite');
       state=await page.evaluate(()=>({ids:getState().sessions.map(s=>s.id),disk:JSON.parse(localStorage.getItem(STORE_KEY)).sessions.map(s=>s.id)}));
       check('a failed import write preserves the original in memory and storage',
         state.ids.includes('original')&&state.disk.includes('original'),JSON.stringify(state));
       await page.evaluate(()=>{Storage.prototype.setItem=window.__originalSet;});
 
-      dialog = new Promise(resolve => page.once('dialog', async d=>{const msg=d.message();await d.accept();resolve(msg);}));
-      await chooseFile(page,files.legacy); const acceptText=await dialog;
+      await chooseFile(page,files.legacy);await click(page,'#sheetHost [data-act="confirmImport"]');
       await page.waitForFunction(()=>getState().sessions[0]?.id==='legacy-session');
       state=await page.evaluate(()=>({s:getState(),disk:JSON.parse(localStorage.getItem(STORE_KEY))}));
       const ex=state.s.sessions[0]?.exercises[0], set=ex?.sets[0];
       check('confirming a legacy file replaces the log only after saving',
-        /replace/i.test(acceptText)&&state.s.version===3&&state.disk.sessions[0].id==='legacy-session'&&state.s.profile.name==='Legacy');
+        /replace/i.test(cancelText.text)&&state.s.version===3&&state.disk.sessions[0].id==='legacy-session'&&state.s.profile.name==='Legacy');
       check('legacy migration preserves unknown exercise IDs, fields and entered set values',
         ex?.id==='unknown-exercise-42'&&ex.custom==='keep me'&&set?.w===47&&set.r===7&&set.customSet==='keep set'&&
         state.s.profile.extra==='kept'&&state.s.unknownTop.a===1,JSON.stringify(ex));
@@ -538,7 +554,7 @@ async function waitMirror(page){
         check('live draft-conflict warning is localized and fits at 320px: '+lang,
           fit.title===fit.expected&&fit.body===fit.expectedBody&&fit.width<=fit.viewport&&!fit.clipped,JSON.stringify(fit));
       }
-      await a.evaluate(()=>discardSession());
+      await a.evaluate(()=>{discardSession();confirmActionReview();});
       state=await a.evaluate(()=>({active:!!ACTIVE,disk:JSON.parse(localStorage.getItem(DRAFT_KEY)).exercises[0].sets[0].w,conflict:DRAFT_CONFLICT}));
       check('explicitly discarding this tab’s workout does not erase the other tab’s draft',!state.active&&state.disk==='82'&&state.conflict,JSON.stringify(state));
       await ctx.close();
@@ -599,8 +615,13 @@ async function waitMirror(page){
         addSession({id:'queued-before-erase',exercises:[]});
       });
       await page.waitForFunction(()=>typeof window.__releaseHeld==='function');
-      const dialogs=[];page.on('dialog',async d=>{dialogs.push(d.message());await d.accept();});
       await click(page,'[data-act="doErase"]');
+      const first=await page.evaluate(()=>({text:document.querySelector('#sheetHost [role="dialog"]').textContent,
+        focus:document.activeElement?.hasAttribute('data-erase-cancel')}));
+      await click(page,'#sheetHost [data-act="advanceErase"]');
+      const second=await page.evaluate(()=>({text:document.querySelector('#sheetHost [role="dialog"]').textContent,
+        focus:document.activeElement?.hasAttribute('data-erase-cancel')}));
+      await click(page,'#sheetHost [data-act="confirmErase"]');
       await page.waitForFunction(()=>localStorage.getItem(STORE_KEY)===null&&localStorage.getItem(IDB_ERASE_KEY)==='1');
       await page.waitForFunction(()=>VIEW==='onb');
       await page.evaluate(()=>window.__releaseHeld());
@@ -609,7 +630,8 @@ async function waitMirror(page){
       let state=await page.evaluate(()=>({raw:localStorage.getItem(STORE_KEY),draft:localStorage.getItem(DRAFT_KEY),
         archives:Object.keys(localStorage).filter(k=>k.includes('.damaged.')),incomplete:ERASE_INCOMPLETE,marker:localStorage.getItem(IDB_ERASE_KEY)}));
       check('two actual erase confirmations precede removal of primary, draft and archived records',
-        dialogs.length===2&&/delete/i.test(dialogs[0])&&state.raw===null&&state.draft===null&&state.archives.length===0&&!state.incomplete,JSON.stringify({dialogs,state}));
+        /delete/i.test(first.text)&&/are you sure/i.test(second.text)&&first.focus&&second.focus &&
+        state.raw===null&&state.draft===null&&state.archives.length===0&&!state.incomplete,JSON.stringify({first,second,state}));
       check('a delayed pre-erase IndexedDB put cannot resurrect the deleted mirror',mirror===null&&state.marker==='1',JSON.stringify({mirror,state}));
       await page.reload({waitUntil:'load'});await page.waitForFunction(()=>!document.getElementById('appBoot'));
       state=await page.evaluate(()=>({ids:getState().sessions.map(s=>s.id),active:!!ACTIVE,raw:localStorage.getItem(STORE_KEY)}));
@@ -636,8 +658,8 @@ async function waitMirror(page){
           r.onupgradeneeded=e=>proxy.onupgradeneeded?.(e);r.onsuccess=e=>{window.__releaseClear=()=>proxy.onsuccess?.(e);};
           r.onerror=e=>proxy.onerror?.(e);r.onblocked=e=>proxy.onblocked?.(e);return proxy;
         };
-        window.confirm=()=>true;doErase();
       });
+      await erase(page);
       await page.waitForFunction(()=>typeof window.__releaseClear==='function');
       await page.evaluate(()=>{getState().onboarded=true;getState().langChosen=true;addSession({id:'new-before-clear',exercises:[]});});
       await waitMirror(page);
@@ -655,8 +677,7 @@ async function waitMirror(page){
     {
       const {ctx,page}=await fresh();await profileData(page);
       await page.evaluate(()=>{window.__open=indexedDB.open.bind(indexedDB);indexedDB.open=()=>{throw new Error('blocked');};});
-      const dialogs=[];page.on('dialog',async d=>{dialogs.push(d.message());await d.accept();});
-      await click(page,'[data-act="doErase"]');
+      await erase(page);
       await page.waitForFunction(()=>ERASE_INCOMPLETE);
       let state=await page.evaluate(()=>({marker:localStorage.getItem(IDB_ERASE_KEY),notice:localStorage.getItem(ERASE_NOTICE_KEY),
         raw:localStorage.getItem(STORE_KEY),title:document.querySelector('#storeFlag .sf-t').textContent,expected:t('data.eraseIncompleteTitle')}));
@@ -685,7 +706,7 @@ async function waitMirror(page){
         window.__remove=Storage.prototype.removeItem;
         Storage.prototype.removeItem=function(k){if(k===DRAFT_KEY)throw new Error('blocked');return window.__remove.call(this,k);};
       });
-      page.on('dialog',async d=>await d.accept());await click(page,'[data-act="doErase"]');
+      await erase(page);
       await page.waitForFunction(()=>ERASE_INCOMPLETE);
       let state=await page.evaluate(()=>({marker:localStorage.getItem(DRAFT_ERASE_KEY),old:localStorage.getItem(DRAFT_KEY),notice:ERASE_INCOMPLETE}));
       check('failed draft removal is reported and leaves an erase marker',state.marker==='1'&&!!state.old&&state.notice,JSON.stringify(state));
@@ -702,7 +723,7 @@ async function waitMirror(page){
       const {ctx,page}=await fresh();await profileData(page);
       await page.evaluate(()=>{window.__remove=Storage.prototype.removeItem;
         Storage.prototype.removeItem=function(k){if(k===STORE_KEY)throw new Error('blocked');return window.__remove.call(this,k);};});
-      page.on('dialog',async d=>await d.accept());await click(page,'[data-act="doErase"]');await waitToast(page,'data.eraseFailed');
+      await erase(page);await waitToast(page,'data.eraseFailed');
       const state=await page.evaluate(()=>({ids:getState().sessions.map(s=>s.id),disk:JSON.parse(localStorage.getItem(STORE_KEY)).sessions.map(s=>s.id),view:VIEW}));
       check('a failed primary deletion does not reset the app or its log',
         state.ids.includes('original')&&state.disk.includes('original')&&state.view==='profile',JSON.stringify(state));
@@ -716,14 +737,16 @@ async function waitMirror(page){
         await navigator.serviceWorker.ready;const c=await caches.open('ancestor-'+APP_BUILD);
         return !!(await c.match('./index.html'))&&!!(await c.match('./js/i18n/data_safety.js'));
       },{timeout:30000});
+      const build=await page.evaluate(()=>APP_BUILD);
       const raw=await page.evaluate(()=>localStorage.getItem(STORE_KEY));await writeMirror(page,raw);
       await page.evaluate(()=>localStorage.removeItem(STORE_KEY));
       await page.setOfflineMode(true);await page.reload({waitUntil:'load'});await page.waitForFunction(()=>!document.getElementById('appBoot'));
       await page.waitForFunction(()=>getState().sessions.some(s=>s.id==='original'));
       const state=await page.evaluate(()=>({ids:getState().sessions.map(s=>s.id),disk:JSON.parse(localStorage.getItem(STORE_KEY)).sessions.map(s=>s.id),
         copy:t('data.exportNote'),build:APP_BUILD}));
-      check('the cached v46 app recovers a saved mirror and localized safety copy offline',
-        state.ids.includes('original')&&state.disk.includes('original')&&state.copy.includes('active workout')&&state.build==='v46',JSON.stringify(state));
+      check('the cached app recovers a saved mirror and localized safety copy offline on the same build',
+        state.ids.includes('original')&&state.disk.includes('original')&&state.copy.includes('active workout')&&
+        /^v\d+$/.test(build)&&state.build===build,JSON.stringify(state));
       await page.setOfflineMode(false);await ctx.close();
     }
     check('no uncaught browser errors in durability journeys',errors.length===0,errors.join('; '));

@@ -25,7 +25,7 @@ const DATA_SAFETY_VALUES = {
  "Some local data may remain. Close other tabs and clear this app’s site data in browser settings. Downloaded files must be deleted separately.",
  "Dismiss",
  "Workout changed in another tab",
- "Keep this tab open: another tab changed the draft. Auto-save is paused. Finish to save this workout; exports omit active workouts.",
+ "Another tab changed this workout. Saving and finishing are paused. Download this tab’s draft before reloading; the file cannot be imported as a workout.",
  "Another tab changed the workout draft. Close that tab and reload to continue it.",
  "Reload",
  "Unreadable workout draft",
@@ -58,7 +58,7 @@ const DATA_SAFETY_VALUES = {
  "Des données locales peuvent subsister. Fermez les autres onglets et effacez les données du site dans les réglages du navigateur. Les fichiers téléchargés doivent être supprimés séparément.",
  "Fermer",
  "Séance modifiée dans un autre onglet",
- "Gardez cet onglet ouvert : un autre onglet a modifié le brouillon. L’enregistrement automatique est suspendu. Terminez pour enregistrer la séance ; les exports ne la contiennent pas.",
+ "Un autre onglet a modifié cette séance. L’enregistrement et la fin sont suspendus. Téléchargez le brouillon de cet onglet avant de recharger ; il ne peut pas être réimporté comme séance.",
  "Un autre onglet a modifié le brouillon. Fermez cet onglet et rechargez pour reprendre la séance.",
  "Recharger",
  "Brouillon de séance illisible",
@@ -91,7 +91,7 @@ const DATA_SAFETY_VALUES = {
  "Pueden quedar datos locales. Cierra las otras pestañas y borra los datos del sitio en la configuración del navegador. Los archivos descargados deben borrarse por separado.",
  "Cerrar",
  "Sesión modificada en otra pestaña",
- "Mantén esta pestaña abierta: otra cambió el borrador. El guardado automático está pausado. Termina para guardar la sesión; las exportaciones no incluyen sesiones activas.",
+ "Otra pestaña modificó esta sesión. El guardado y la finalización están pausados. Descarga el borrador de esta pestaña antes de recargar; el archivo no se puede importar como sesión.",
  "Otra pestaña cambió el borrador. Cierra esa pestaña y recarga para continuar la sesión.",
  "Recargar",
  "Borrador de sesión ilegible",
@@ -124,7 +124,7 @@ const DATA_SAFETY_VALUES = {
  "Lokale Daten können zurückbleiben. Schließe andere Tabs und lösche die Websitedaten in den Browser-Einstellungen. Heruntergeladene Dateien musst du separat löschen.",
  "Schließen",
  "Einheit in anderem Tab geändert",
- "Lass diesen Tab offen: Ein anderer Tab änderte den Entwurf. Automatisches Speichern ist pausiert. Beende die Einheit zum Speichern; Exporte enthalten keine laufenden Einheiten.",
+ "Ein anderer Tab hat diese Einheit geändert. Speichern und Abschließen sind pausiert. Lade den Entwurf dieses Tabs vor dem Neuladen herunter; die Datei kann nicht als Einheit importiert werden.",
  "Ein anderer Tab hat den Entwurf geändert. Schließe diesen Tab und lade neu, um die Einheit fortzusetzen.",
  "Neu laden",
  "Unlesbarer Einheitsentwurf",
@@ -157,7 +157,7 @@ const DATA_SAFETY_VALUES = {
  "Potrebbero restare dati locali. Chiudi le altre schede e cancella i dati del sito nelle impostazioni del browser. I file scaricati vanno eliminati separatamente.",
  "Chiudi",
  "Sessione modificata in un’altra scheda",
- "Tieni aperta questa scheda: un’altra ha modificato la bozza. Il salvataggio automatico è sospeso. Termina per salvare la sessione; le esportazioni non includono sessioni attive.",
+ "Un’altra scheda ha modificato questa sessione. Salvataggio e conclusione sono sospesi. Scarica la bozza di questa scheda prima di ricaricare; il file non può essere importato come sessione.",
  "Un’altra scheda ha modificato la bozza. Chiudi quella scheda e ricarica per continuare la sessione.",
  "Ricarica",
  "Bozza della sessione illeggibile",
@@ -190,7 +190,7 @@ const DATA_SAFETY_VALUES = {
  "Er kunnen lokale gegevens achterblijven. Sluit andere tabs en wis de sitegegevens in de browserinstellingen. Gedownloade bestanden moet je apart verwijderen.",
  "Sluiten",
  "Sessie gewijzigd in een andere tab",
- "Houd deze tab open: een andere tab wijzigde het concept. Automatisch opslaan is gepauzeerd. Rond de sessie af om die te bewaren; exports bevatten geen actieve sessies.",
+ "Een andere tab wijzigde deze sessie. Opslaan en afronden zijn gepauzeerd. Download het concept van deze tab vóór het herladen; het bestand kan niet als sessie worden geïmporteerd.",
  "Een andere tab wijzigde het concept. Sluit die tab en herlaad om de sessie voort te zetten.",
  "Herladen",
  "Onleesbaar sessieconcept",
@@ -223,7 +223,7 @@ const DATA_SAFETY_VALUES = {
  "قد تبقى بيانات محلية. أغلق التبويبات الأخرى وامسح بيانات الموقع في إعدادات المتصفح. يجب حذف الملفات المنزّلة بشكل منفصل.",
  "إغلاق",
  "تغيّرت الحصة في تبويب آخر",
- "أبقِ التبويب مفتوحاً: غيّر تبويب آخر المسودة وتوقف الحفظ التلقائي. أنه الحصة لحفظها؛ لا تتضمن ملفات التصدير الحصص الجارية.",
+ "غيّر تبويب آخر هذه الحصة. توقف الحفظ وإنهاء الحصة. نزّل مسودة هذا التبويب قبل إعادة التحميل؛ لا يمكن استيراد الملف كحصة.",
  "غيّر تبويب آخر مسودة الحصة. أغلق ذلك التبويب وأعد التحميل لمتابعة الحصة.",
  "إعادة التحميل",
  "مسودة حصة غير مقروءة",
@@ -233,8 +233,51 @@ const DATA_SAFETY_VALUES = {
  "لم تُفحص نسخة محلية أقدم. تحتفظ إعادة المحاولة بها محلياً قبل استبدالها. صدّر سجلك أيضاً."
   ]
 };
+/* File names are displayed only during review and are never persisted. */
+const DATA_IMPORT_REVIEW = {
+  en:['Selected file: {name}','The log, workout or storage changed during confirmation. Nothing was imported. Review your data and choose the file again.'],
+  fr:['Fichier choisi : {name}','Le journal, la séance ou le stockage a changé pendant la confirmation. Aucun import n’a eu lieu. Vérifiez vos données et choisissez à nouveau le fichier.'],
+  es:['Archivo elegido: {name}','El registro, la sesión o el almacenamiento cambió durante la confirmación. No se importó nada. Revisa tus datos y vuelve a elegir el archivo.'],
+  de:['Gewählte Datei: {name}','Protokoll, Training oder Speicher hat sich während der Bestätigung geändert. Es wurde nichts importiert. Prüfe deine Daten und wähle die Datei erneut.'],
+  it:['File scelto: {name}','Il registro, la sessione o l’archivio è cambiato durante la conferma. Non è stato importato nulla. Controlla i dati e scegli di nuovo il file.'],
+  nl:['Gekozen bestand: {name}','Het logboek, de training of de opslag veranderde tijdens de bevestiging. Er is niets geïmporteerd. Controleer je gegevens en kies het bestand opnieuw.'],
+  ar:['الملف المختار: {name}','تغيّر السجل أو التمرين أو التخزين أثناء التأكيد. لم يُستورد شيء. راجع بياناتك واختر الملف مجدداً.']
+};
+const DATA_ACTION_CHANGED = {
+  en:'Data or pending inputs changed during confirmation. Nothing was changed. Review them and try again.',
+  fr:'Les données ou les champs en attente ont changé pendant la confirmation. Rien n’a été modifié. Vérifiez-les et réessayez.',
+  es:'Los datos o campos pendientes cambiaron durante la confirmación. No se cambió nada. Revísalos e inténtalo de nuevo.',
+  de:'Daten oder offene Eingaben haben sich während der Bestätigung geändert. Es wurde nichts geändert. Prüfe sie und versuche es erneut.',
+  it:'I dati o i campi in sospeso sono cambiati durante la conferma. Non è stato modificato nulla. Controllali e riprova.',
+  nl:'Gegevens of openstaande invoer veranderden tijdens de bevestiging. Er is niets gewijzigd. Controleer ze en probeer opnieuw.',
+  ar:'تغيّرت البيانات أو المدخلات المعلّقة أثناء التأكيد. لم يتغيّر شيء. راجعها وحاول مجدداً.'
+};
+const DATA_ERASE_CHANGED = {
+  en:'Data changed during confirmation. Nothing was erased. Review it and start again.',
+  fr:'Les données ont changé pendant la confirmation. Rien n’a été effacé. Vérifiez-les et recommencez.',
+  es:'Los datos cambiaron durante la confirmación. No se borró nada. Revísalos y vuelve a empezar.',
+  de:'Daten haben sich während der Bestätigung geändert. Es wurde nichts gelöscht. Prüfe sie und beginne erneut.',
+  it:'I dati sono cambiati durante la conferma. Non è stato cancellato nulla. Controllali e ricomincia.',
+  nl:'Gegevens veranderden tijdens de bevestiging. Er is niets gewist. Controleer ze en begin opnieuw.',
+  ar:'تغيّرت البيانات أثناء التأكيد. لم يُحذف شيء. راجعها وابدأ من جديد.'
+};
+const DATA_RECORDED_DRAFT = {
+  en:['A draft also exists for a saved workout','A workout with this start time is already in your log. This draft may differ. Download it and compare before discarding; the file cannot be imported as a workout.'],
+  fr:['Un brouillon existe aussi pour une séance enregistrée','Le journal contient déjà une séance commencée à cette heure. Ce brouillon peut être différent. Téléchargez-le et comparez avant de l’abandonner ; il ne peut pas être réimporté comme séance.'],
+  es:['También hay un borrador de una sesión guardada','El registro ya contiene una sesión con esta hora de inicio. Este borrador puede ser distinto. Descárgalo y compáralo antes de descartarlo; no se puede importar como sesión.'],
+  de:['Zu einer gespeicherten Einheit liegt auch ein Entwurf vor','Im Protokoll gibt es bereits eine Einheit mit dieser Startzeit. Dieser Entwurf kann abweichen. Lade ihn herunter und vergleiche ihn vor dem Verwerfen; er kann nicht als Einheit importiert werden.'],
+  it:['Esiste anche una bozza per una sessione salvata','Il registro contiene già una sessione con questo orario di inizio. La bozza può essere diversa. Scaricala e confrontala prima di eliminarla; non può essere importata come sessione.'],
+  nl:['Er is ook een concept voor een opgeslagen sessie','In het logboek staat al een sessie met deze starttijd. Dit concept kan afwijken. Download en vergelijk het voordat je het verwerpt; het kan niet als sessie worden geïmporteerd.'],
+  ar:['توجد مسودة أيضاً لحصة محفوظة','يحتوي السجل على حصة بوقت البداية نفسه. قد تختلف هذه المسودة. نزّلها وقارنها قبل إلغائها؛ لا يمكن استيرادها كحصة.']
+};
 Object.keys(DATA_SAFETY_VALUES).forEach(l => {
   DATA_SAFETY_KEYS.forEach((k,i) => { T[l][k] = DATA_SAFETY_VALUES[l][i]; });
+  T[l]['data.draftRecordedTitle'] = DATA_RECORDED_DRAFT[l][0];
+  T[l]['data.draftRecordedBody'] = DATA_RECORDED_DRAFT[l][1];
+  T[l]['data.importSelected'] = DATA_IMPORT_REVIEW[l][0];
+  T[l]['data.importChanged'] = DATA_IMPORT_REVIEW[l][1];
+  T[l]['data.eraseChanged'] = DATA_ERASE_CHANGED[l];
+  T[l]['data.actionChanged'] = DATA_ACTION_CHANGED[l];
   T[l]["you.export"] = T[l]["data.exportLabel"];
   T[l]["data.conflictActive"] = T[l]["data.conflictBody"] + " " + T[l]["workout.storeActive"];
 });

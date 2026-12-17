@@ -32,17 +32,25 @@ const Screens = {};
 function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
 function $(s){ return document.querySelector(s); }
 function $$(s){ return Array.prototype.slice.call(document.querySelectorAll(s)); }
-function unit(){ return (getState().profile && getState().profile.unit) || 'kg'; }
+function profileUnit(){ return (getState().profile && getState().profile.unit) === 'lb' ? 'lb' : 'kg'; }
+function unit(){
+  /* Until reconciliation succeeds, never relabel a draft from a fallback or
+     newly adopted profile. Its own marker describes the values on screen. */
+  if(ACTIVE && (ACTIVE.loadUnit === 'kg' || ACTIVE.loadUnit === 'lb')) return ACTIVE.loadUnit;
+  return profileUnit();
+}
+function weightNumber(v){ const n = Math.round(v * 100) / 100; return n === 0 && v !== 0 ? v : n; }
 
 /* Map the engine's internal ladder onto the three displayed recommendations.
    'stop' renders as REST plus a hard safety notice. */
 function displayState(k){
+  if(k === 'unknown') return 'unknown';
   if(k === 'train') return 'train';
   if(k === 'light' || k === 'caution') return 'modify';
   return 'rest';
 }
 const STATE_WHY = {
-  train:'decision.trainWhy', modify:'decision.modifyWhy', rest:'decision.restWhy'
+  train:'decision.trainWhy', modify:'decision.modifyWhy', rest:'decision.restWhy', unknown:'intel.unknownBody'
 };
 
 /* ===================================================================== */
@@ -58,42 +66,62 @@ const STATE_WHY = {
 function sessionCostLine(n, s, m){
   return [
     n === 1 ? t('home.costLifts1') : t('home.costLifts', { n: n }),
-    s === 1 ? t('home.costSets1') : t('home.costSets', { s: s }),
-    t('home.costMins', { m: m })
+    s === 1 ? t('home.costSets1') : t('home.costSets', { s: s === null ? '—' : s }),
+    t('home.costMins', { m: m === null ? '—' : m })
   ].join(' · ');
 }
 
+function sessionHasUncertainLoads(sess,state){
+  const unit=state && state.profile && state.profile.unit;
+  if(sessionLoadMatches(sess,unit,true)) return false;
+  return !!(sess && Array.isArray(sess.exercises) && sess.exercises.some(row=>{
+    const ex=row && typeof row.id==='string' && Object.prototype.hasOwnProperty.call(EX_BY_ID,row.id) ? EX_BY_ID[row.id] : null;
+    const sets=ex ? workingSets(Array.isArray(row.sets) ? row.sets : []).filter(st=>isSetComplete(st,ex)) : [];
+    return exerciseUsesRecordedLoad(ex,sets) && sets.length>0;
+  }));
+}
 function sessionTotalVolume(sess, state){
-  let total = null, any = false;
+  let total = 0, any = false, unknown = false;
   (sess.exercises||[]).forEach(e => {
-    const ex = EX_BY_ID[e.id]; if(!ex) return;
-    const v = setsVolume(e.sets || [], ex, (state && state.profile) || (getState().profile));
-    if(v === null) return;
-    any = true;
-    total = (total === null ? 0 : total) + v;
+    const ex = EX_BY_ID[e.id];
+    if(!ex){ if(workingSets(e.sets).length) unknown=true; return; }
+    const done=workingSets(e.sets).filter(st=>isSetComplete(st,ex));
+    if(!done.length) return;
+    const profile=(state && state.profile) || getState().profile;
+    if(exerciseUsesRecordedLoad(ex,done) && !sessionLoadMatches(sess,profile && profile.unit,true)){
+      unknown=true; return;
+    }
+    const v = setsVolume(done, ex, profile);
+    if(v === null) unknown=true;
+    else { any=true; total+=v; }
   });
-  return any ? total : null;
+  return any && !unknown ? total : null;
 }
 
 /* One chart point per session for one exercise, on that exercise's own axis.
    Previously it required a positive LOAD, which meant a bodyweight exercise
    or a timed hold produced an empty chart even with months of history. */
-function sessionSeries(state, exId, from){
-  const ex = EX_BY_ID[exId];
+function sessionSeries(state, exId, from, until){
+  const ex = EX_BY_ID[exId], at = Number.isFinite(until) ? until : Date.now();
   const profile = state.profile || {};
   const rows = [];
   if(!ex) return rows;
-  state.sessions.filter(s => s.date >= from).sort((a,b)=>a.date-b.date).forEach(s => {
-    const e = (s.exercises||[]).filter(x => x.id === exId)[0];
-    if(!e) return;
-    const b = bestSetScore(workingSets(e.sets), ex, profile);
+  state.sessions.filter(s => s && num(s.date) !== null && num(s.date) >= from && num(s.date) > 0 && num(s.date) <= at)
+    .sort((a,b)=>num(a.date)-num(b.date)).forEach(s => {
+    const sets = (s.exercises||[]).filter(x => x.id === exId).flatMap(e=>workingSets(e.sets))
+      .filter(x=>isSetComplete(x,ex));
+    if(exerciseUsesRecordedLoad(ex,sets) && !sessionLoadMatches(s,profile.unit,true)) return;
+    const b = bestSetScore(sets, ex, profile);
     if(!b) return;
-    rows.push({ label: dateLabel(s.date), v: chartValue(b, ex), best: false,
+    const value = chartValue(b, ex);
+    if(value === null || !Number.isFinite(value)) return;
+    rows.push({ label: dateLabel(s.date), v: value, best: false,
                 text: formatSet(b.set, ex, profile) });
   });
   if(rows.length){
-    const mx = rows.reduce((a,r) => r.v > a.v ? r : a, rows[0]);
-    mx.best = true;
+    const lessIsBetter = exLogSpec(ex).axis === 'assist';
+    const best = rows.reduce((a,r) => (lessIsBetter ? r.v < a.v : r.v > a.v) ? r : a, rows[0]);
+    best.best = true;
   }
   return rows;
 }
@@ -141,14 +169,18 @@ Screens.home = function(){
   const s = getState(), p = s.profile, now = Date.now();
   const next = nextSession(s, now);
   const ids = next ? next.session.exercises.map(e => e.id) : [];
-  const d = decide(s, ids, now);
+  const d = next ? decidePlan(s, next.session, now) : decide(s, ids, now);
   const shown = displayState(d.state);
-  const weekAgo = now - 7*86400000;
-  const thisWeek = s.sessions.filter(x => x.date >= weekAgo).length;
-  const last = s.sessions.length ? s.sessions.slice().sort((a,b)=>b.date-a.date)[0] : null;
-  const hasData = s.sessions.length > 0;
+  const recorded = intelligenceRecordedSessions(s,now);
+  /* Compare days with the current program setting, not session count with an
+     assumed historical commitment. The seven wake-anchored days include the
+     current partial day and share boundaries with the activity strip. */
+  const weekDays = intelligenceScheduleRecent(s,now);
+  const thisWeek = weekDays ? weekDays.recorded : null;
+  const last = recorded.length ? recorded.slice().sort((a,b)=>b.date-a.date)[0] : null;
+  const hasData = recorded.length > 0;
   const weekly = weeklySetTotals(s, now);
-  const spark  = volumeSparkline(s, 8);
+  const spark  = volumeSparkline(s, 8, now);
   const insight = contextualInsight(s, now, d);
 
   let h = '';
@@ -199,8 +231,12 @@ Screens.home = function(){
   /* Next Workout Blueprint Strip right inside the decision card */
   if(next && next.session && (next.session.exercises || []).length){
     const lifts = next.session.exercises;
-    const sets = lifts.reduce((a, e) => a + (+e.sets || 0), 0);
+    const validTargets = validPlanSession(next.session);
+    const sets = validTargets ? lifts.reduce((a, e) => a + e.sets, 0) : null;
     const mins = estimatedMinutes(next.session, (s.plan && s.plan.restSec) || 120);
+    const pill = e => validPlanExercise(e)
+      ? t('ex.'+e.id) + ' · ' + numExpr(e.sets + '×' + targetRangeText(EX_BY_ID[e.id],e))
+      : t('intel.planInvalidEntry',{exercise:e && typeof e.id === 'string' && EX_BY_ID[e.id] ? t('ex.'+e.id) : e && typeof e.id === 'string' ? e.id : '—'});
     /* The programme is printed on the plan screen. Here the glance is what the
        session costs — movements, sets, minutes — and the lifts themselves wait
        behind one line, because six pills repeating "3×5–12 reps" is the plan
@@ -210,13 +246,13 @@ Screens.home = function(){
          '<span class="hint">' + esc(sessionCostLine(lifts.length, sets, mins)) + '</span></div>' +
          '<div class="next-ex-pills">' +
          lifts.slice(0, 2).map(e =>
-           '<span class="next-ex-pill">' + esc(t('ex.' + e.id)) + ' · ' + esc(numExpr(e.sets + '×' + targetRangeText(EX_BY_ID[e.id]))) + '</span>'
+           '<span class="next-ex-pill">' + esc(pill(e)) + '</span>'
          ).join('') +
          (lifts.length > 2
            ? '<details class="next-ex-more"><summary>' + esc(t('home.moreLifts', { n: lifts.length - 2 })) +
              '</summary><div class="next-ex-pills">' +
              lifts.slice(2).map(e =>
-               '<span class="next-ex-pill">' + esc(t('ex.' + e.id)) + ' · ' + esc(numExpr(e.sets + '×' + targetRangeText(EX_BY_ID[e.id]))) + '</span>'
+               '<span class="next-ex-pill">' + esc(pill(e)) + '</span>'
              ).join('') + '</div></details>'
            : '') +
          '</div></div>';
@@ -250,7 +286,7 @@ Screens.home = function(){
   /* The paper is one tap from the answer: print the session the verdict is
      about, not whichever day happens to be selected in the planner. */
   h += '<button class="btn quiet sm" data-act="openPrintCard"' +
-       (next ? ' data-a1="' + next.session.id + '"' : '') + '>' + esc(t('pa.button')) + '</button>';
+       (next ? ' data-a1="' + esc(next.session.id) + '"' : '') + '>' + esc(t('pa.button')) + '</button>';
   h += '<button class="btn quiet sm" data-act="openWhy" data-a1="decision">' + esc(t('sci.whyOpen')) + '</button>';
   if(d.state === 'stop' && !ACTIVE){
     h += '<button class="btn quiet sm" data-act="go" data-a1="profile">' + esc(t('home.correct')) + '</button>';
@@ -260,7 +296,8 @@ Screens.home = function(){
 
   /* Keep the day's decision first. The week remains available on request,
      without presenting an entire dashboard before the person can train. */
-  h += journeyFold('home-week', t('home.bandWeek'), thisWeek + ' / ' + (p.daysPerWeek || 3) + ' · ' + t('progress.sessions'), true);
+  h += journeyFold('home-week', t('home.bandWeek'), thisWeek === null ? t('intel.scheduleUnavailable') :
+    t('intel.scheduleHomeSummary',{n:numExpr(thisWeek)}), true);
   /* 3. Training Progress Sparkline */
   h += '<div><div class="sect mt-0"><h3 class="title">' + esc(t('home.progressTitle')) +
        '</h3><span class="rule"></span></div>';
@@ -292,26 +329,27 @@ Screens.home = function(){
      second heading saying "This week" under a band that already says it. */
   h += '<div>';
   h += '<div class="panel">';
-  const targetDays = Math.max(1, +p.daysPerWeek || 3);
-  const weekGoalMet = thisWeek >= targetDays;
+  const targetDays = intelligenceScheduleSetting(s);
+  const weekGoalMet = thisWeek !== null && targetDays !== null && thisWeek >= targetDays;
   const miles = trainingMilestones(s, now);
   const milesEarned = miles.filter(m => m.earned).length;
   h += '<div class="dash-week">';
-  h += progressRing(Math.min(1, thisWeek / targetDays),
+  if(thisWeek !== null && targetDays !== null) h += progressRing(Math.min(1, thisWeek / targetDays),
                     { r: 22, stroke: 4, ringKey: 'home.week', label: t('home.weekTitle') });
-  h += '<div class="dash-week-num"><span class="num" data-num-key="home.thisWeek" data-num-to="' +
-       thisWeek + '">' + thisWeek + '</span>' +
-       '<span class="d">' + esc(t('home.ofPlanned', { n: p.daysPerWeek })) + '</span></div>';
+  h += '<div class="dash-week-num"><span class="num"' + (thisWeek === null ? '' :
+       ' data-num-key="home.thisWeek" data-num-to="' + thisWeek + '"') + '>' + (thisWeek === null ? '—' : thisWeek) + '</span>' +
+       '<span class="d">' + esc(targetDays === null ? t('intel.scheduleNoSetting') : t('home.ofPlanned', { n: targetDays })) + '</span></div>';
   h += '<div class="dash-week-track">';
-  for(let i=6;i>=0;i--){
-    const dayStart = bioDayStart(now - i*86400000, p.usualWake != null ? p.usualWake : 4);
-    const n = s.sessions.filter(x => x.date >= dayStart && x.date < dayStart + 86400000).length;
-    h += '<div class="day ' + (n ? 'on' : '') + '" title="' + esc(dateLabel(dayStart)) + '">' +
+  (weekDays ? weekDays.days : []).forEach(day=>{
+    const n=day.count, label=dateLabel(day.start);
+    h += '<div class="day ' + (n ? 'on' : '') + '" title="' + esc(label) + '">' +
          '<i style="height:' + (n ? Math.min(100, 30 + n*35) : 0) + '%"></i>' +
-         '<span class="sr-only">' + esc(dateLabel(dayStart)) + ': ' + n + ' ' +
-         esc(t('progress.sessions')) + '</span></div>';
-  }
-  h += '</div></div>';
+         '<span class="sr-only">' + esc(label) + ': ' + n + ' ' + esc(t('progress.sessions')) +
+         (day.ambiguous ? ' · ' + esc(t('intel.scheduleDayUncertain')) : '') + '</span></div>';
+  });
+  h += '</div></div><p class="hint">' + esc(t('intel.scheduleHomeLimit')) + '</p>';
+  if(weekDays && (weekDays.ambiguous || weekDays.unplaced)) h += '<p class="hint">' + esc(t('intel.scheduleSourcesUncertain')) + '</p>';
+  h += '<p><button type="button" class="link-btn" data-act="openIntelSchedule">' + esc(t('intel.scheduleOpen')) + '</button></p>';
   if(weekGoalMet || milesEarned > 0){
     h += '<div class="chips mb-3">' +
          (weekGoalMet ? '<span class="flag ok">' + esc(t('mile.weeklyGoal')) + '</span>' : '') +
@@ -319,9 +357,10 @@ Screens.home = function(){
            esc(t('mile.title')) + ': ' + numExpr(milesEarned + '/' + miles.length) + '</button>' +
          '</div>';
   }
-  const nextPct = next
-    ? Math.max(0, next.ratio < 1 ? Math.min(95, Math.round(next.ratio*100/5)*5) : Math.min(100, Math.round(next.ratio*100/5)*5))
+  const nextPct = next && d.ratio !== null
+    ? Math.max(0, d.ratio < 1 ? Math.min(95, Math.round(d.ratio*100/5)*5) : Math.min(100, Math.round(d.ratio*100/5)*5))
     : null;
+  const sleepSource = sleepInput(s, now);
   h += metricsBlock([
     { k:t('home.lastSession'), v: last ? dateLabel(last.date) : '—',
       d: last ? (last.name||'') : esc(t('state.nodata')), tip: t('tip.lastSession') },
@@ -329,7 +368,10 @@ Screens.home = function(){
       d: esc(hasData ? t('trend.' + overallTrend(s, 21, now)) : t('state.nodata')), tip: t('tip.trend') },
     { k:t('home.nextSession'), v: next ? esc(next.session.name) : '—',
       d: nextPct !== null ? nextPct + '% ' + esc(t('readiness.label')) : '', tip: t('tip.nextSession') },
-    { k:t('profile.sleepLog'), v: sleepSummary(s, now), d: esc(t('home.sleepNote')), tip: t('tip.sleep') }
+    { k:t(sleepSource.source === 'usual' ? 'rec.sleep.usual' : 'profile.sleepLog'),
+      v:sleepSummary(s, now),
+      d:esc(t(sleepSource.source === 'usual' ? 'sleep.usualShort' : 'home.sleepNote')),
+      tip:sleepSource.source === 'usual' ? t('sleep.usualWarning', {h:sleepSource.hours}) : t('tip.sleep') }
   ]);
   h += '</div></div>';
 
@@ -427,7 +469,8 @@ function greetingFor(now){
 
 function heroLine(s, d, shown, next, now){
   if(d.state === 'stop') return t('home.heroStop');
-  if(!s.sessions.length) return t('home.heroFirst');
+  if(!intelligenceRecordedSessions(s,now).length) return t('home.heroFirst');
+  if(shown === 'unknown') return t('intel.heroUnknown');
   if(shown === 'rest')   return t('home.heroRest');
   if(shown === 'modify' && next) return t('home.heroModify', { name: next.session.name });
   if(next)               return t('home.heroNext', { name: next.session.name });
@@ -439,15 +482,14 @@ function heroLine(s, d, shown, next, now){
 function trainingMilestones(state, now){
   const s = state || getState();
   const tNow = now || Date.now();
-  const p = s.profile || {};
-  const sessCount = (s.sessions || []).length;
-  const exSeen = {};
-  const musclesSeen = {};
-  (s.sessions || []).forEach(sess => {
+  const recorded = intelligenceRecordedSessions(s,tNow), sessCount = recorded.length;
+  const exSeen = Object.create(null);
+  const musclesSeen = Object.create(null);
+  recorded.forEach(sess => {
     (sess.exercises || []).forEach(e => {
       const ex = EX_BY_ID[e.id];
       if(!ex) return;
-      if(workingSets(e.sets).length > 0){
+      if(workingSets(e.sets).some(st=>isSetComplete(st,ex))){
         exSeen[e.id] = 1;
         (ex.m || []).forEach(([m]) => { musclesSeen[m] = 1; });
       }
@@ -455,15 +497,10 @@ function trainingMilestones(state, now){
   });
   const baseCount = Object.keys(exSeen).length;
   const muscCount = Object.keys(musclesSeen).length;
-  const prTotal = Object.keys(exSeen).filter(id => {
-    const h = exerciseHistory(id);
-    if(h.length < 2) return false;
-    const pb = personalBest(id);
-    const first = bestSetScore(workingSets(h[0].sets), EX_BY_ID[id], p);
-    return pb && first && pb.score > first.score;
-  }).length;
-  const targetDays = Math.max(1, +p.daysPerWeek || 3);
-  const thisWeek = (s.sessions || []).filter(x => x.date >= tNow - 7*86400000).length;
+  const prTotal = Object.keys(exSeen).filter(id =>
+    exerciseHistory(id,s,tNow).some(row=>recordKind(s,id,row.sets,{excludeRow:row})==='pr')).length;
+  const targetDays = intelligenceScheduleSetting(s), recent = intelligenceScheduleRecent(s,tNow);
+  const thisWeek = recent ? recent.recorded : null;
 
   return [
     { id:'first-session', cur: Math.min(1, sessCount), max: 1,  earned: sessCount >= 1,
@@ -472,7 +509,8 @@ function trainingMilestones(state, now){
       titleKey:'mile.calibrated',   descKey:'mile.calibrated.d' },
     { id:'first-pr',      cur: Math.min(1, prTotal),   max: 1,  earned: prTotal >= 1,
       titleKey:'mile.firstPr',      descKey:'mile.firstPr.d' },
-    { id:'weekly-goal',   cur: Math.min(targetDays, thisWeek), max: targetDays, earned: thisWeek >= targetDays,
+    { id:'weekly-goal',   cur: targetDays !== null && thisWeek !== null ? Math.min(targetDays, thisWeek) : null,
+      max: targetDays !== null && thisWeek !== null ? targetDays : null, earned: targetDays !== null && thisWeek !== null && thisWeek >= targetDays,
       titleKey:'mile.weeklyGoal',   descKey:'mile.weeklyGoal.d' },
     { id:'full-coverage', cur: Math.min(12, muscCount),max: 12, earned: muscCount >= 12,
       titleKey:'mile.fullCoverage', descKey:'mile.fullCoverage.d' },
@@ -492,7 +530,7 @@ function milestonesPanel(state, now){
     h += '<div class="mile-card ' + (m.earned ? 'earned' : 'locked') + '">' +
          '<div><div class="row nowrap between row-1 mb-1">' +
            '<span class="mile-card-t">' + esc(t(m.titleKey)) + '</span>' +
-           '<span class="flag sm ' + (m.earned ? 'ok' : 'plain') + '">' + numExpr(m.cur + '/' + m.max) + '</span></div>' +
+           '<span class="flag sm ' + (m.earned ? 'ok' : 'plain') + '">' + (m.max === null ? '—' : numExpr(m.cur + '/' + m.max)) + '</span></div>' +
          '<p class="hint">' + esc(t(m.descKey)) + '</p></div>' +
          '<div class="mile-bar"><i style="width:' + pct + '%"></i></div></div>';
   });
@@ -505,14 +543,14 @@ function trendGlyph(k){
 }
 
 function sleepSummary(s, now){
-  const ss = sleepStats(s.sleep, now, 7);
-  return ss.avg !== null ? (Math.round(ss.avg*10)/10) + ' h' : '—';
+  const sleep = sleepInput(s, now);
+  return sleep.hours !== null ? (Math.round(sleep.hours*10)/10) + ' h' : '—';
 }
 
 /* Weekly working-set totals per muscle group, straight from the log. */
 function weeklySetTotals(state, now){
   const from = now - 7*86400000;
-  const review = volumeReview(state, from);
+  const review = volumeReview(state, from, now);
   let total = 0, trained = 0;
   review.forEach(r => {
     if(r.sets > 0){ total += r.sets; trained++; }
@@ -522,13 +560,15 @@ function weeklySetTotals(state, now){
 }
 
 /* One point per session: total working sets in that session. */
-function volumeSparkline(state, count){
-  const rows = state.sessions.slice().sort((a,b)=>a.date-b.date).slice(-count);
+function volumeSparkline(state, count, until){
+  const at=Number.isFinite(until) ? until : Date.now();
+  const rows = state.sessions.filter(s=>s && num(s.date)!==null && num(s.date)>0 && num(s.date)<=at)
+    .slice().sort((a,b)=>num(a.date)-num(b.date)).slice(-count);
   const points = rows.map(sess => {
     let sets = 0;
     (sess.exercises||[]).forEach(e => {
       const ex = EX_BY_ID[e.id];
-      sets += workingSets(e.sets).length;
+      if(ex) sets += workingSets(e.sets).filter(x=>isSetComplete(x,ex)).length;
     });
     return { label: dateLabel(sess.date), v: sets };
   }).filter(p => p.v > 0);
@@ -569,9 +609,9 @@ function coverageBars(state, now){
    The basis label tells the user whether this is something their log recorded
    or something the app computed. */
 function contextualInsight(state, now, decision){
-  const week = weeklySetTotals(state, now);
+  const week = weeklySetTotals(state, now), recorded = intelligenceRecordedSessions(state,now);
 
-  if(!state.sessions.length){
+  if(!recorded.length){
     return { basisKey:'sci.algorithm', text: t('home.insightEmpty'),
              because: t('home.insightEmptyBody'),
              action: '<button class="btn" data-act="go" data-a1="session">' + esc(t('progress.start')) + '</button>' };
@@ -593,12 +633,12 @@ function contextualInsight(state, now, decision){
     }
   }
   /* stagnation: no new record anywhere recently */
-  const recent = state.sessions.filter(x => x.date >= now - 21*86400000);
+  const recent = recorded.filter(x => +x.date >= now - 21*86400000);
   if(recent.length >= 4){
     const exIds = [];
     recent.forEach(x => (x.exercises||[]).forEach(e => { if(exIds.indexOf(e.id) < 0) exIds.push(e.id); }));
     const anyRecord = exIds.some(id => {
-      const hist = exerciseHistory(id);
+      const hist = exerciseHistory(id,state,now);
       if(hist.length < 2) return false;
       const lastRow = hist[hist.length-1];
       return lastRow.date >= now - 21*86400000 &&
@@ -617,7 +657,7 @@ function contextualInsight(state, now, decision){
              because: t('home.insightRestBody'), action: '' };
   }
   return { basisKey:'sci.observation',
-           text: t('home.insightSteady', { n: state.sessions.length,
+           text: t('home.insightSteady', { n: recorded.length,
                                            sets: Math.round(week.sets*10)/10 }),
            because: t('home.insightSteadyBody'), action: '' };
 }
@@ -646,9 +686,9 @@ function openAnalysis(){
   const s = getState(), now = Date.now();
   const next = nextSession(s, now);
   const ids = next ? next.session.exercises.map(e => e.id) : [];
-  const d = decide(s, ids, now);
-  const ss = sleepStats(s.sleep, now, 7);
-  const recent = s.sessions.slice().sort((a,b)=>b.date-a.date).slice(0,3);
+  const d = next ? decidePlan(s, next.session, now) : decide(s, ids, now);
+  const sleep = sleepInput(s, now), ss = sleep.stats;
+  const recent = intelligenceRecordedSessions(s,now).sort((a,b)=>b.date-a.date).slice(0,3);
   const shifts7 = shiftsOverlapping(s.shifts, now-7*86400000, now);
   const nights = shifts7.filter(x => isNightShift(x)).length;
 
@@ -661,9 +701,14 @@ function openAnalysis(){
   add(t('body.recovery'), ids.length
       ? Object.keys(d.recovery).filter(m => (d.recovery[m]||{}).since !== null).length + ' / 12 ' + t('body.tracked')
       : t('state.nodata'));
-  add(t('profile.sleepLog'), ss.avg !== null
+  add(t(sleep.source === 'usual' ? 'rec.sleep.usual' : 'profile.sleepLog'), ss.avg !== null
       ? Math.round(ss.avg*10)/10 + ' h ' + t('sleep.avg') + ' · ' + ss.n + ' ' + t('sleep.entries')
-      : t('state.needSetup'));
+      : sleep.source === 'usual' ? sleep.hours + ' h' : t('state.needSetup'));
+  if(ss.lastRated){
+    const rating = ss.lastRated;
+    add(t('sleep.qualitySaved'), t('sleep.q' + rating.raw.quality) + ' · ' + dateLabel(rating.rng.end) + ' · ' +
+        t(rating.raw.qualityChosen === true ? 'sleep.qualityUse' : 'sleep.qualityOld'));
+  }
   add(t('profile.workshifts'), s.shifts.length
       ? shifts7.length + ' ' + t('shift.last7') + ' · ' + nights + ' ' + t('shift.nights')
       : t('state.needSetup'));
@@ -671,7 +716,8 @@ function openAnalysis(){
 
   let missing = [];
   if(s.sessions.length < 3) missing.push(t('unc.fewSessions'));
-  if(ss.avg === null) missing.push(t('unc.noSleep'));
+  if(sleep.source === 'none') missing.push(t('unc.noSleep'));
+  else if(sleep.source === 'usual') missing.push(t('sleep.usualWarning', {h:sleep.hours}));
   if(!s.shifts.length && s.profile.shiftType !== 'none') missing.push(t('unc.noShift'));
 
   let h = '<div class="eyebrow mb-2">' + esc(t('decision.label')) + ' — ' +
@@ -790,6 +836,12 @@ function stopRest(){
   if(REST && REST.timer) clearInterval(REST.timer);
   REST = null;
   saveRestToDraft(); paintRestHost();
+}
+/* A recovered matching log may not represent this draft. Stop its timer but
+   leave every saved and in-memory draft byte untouched for comparison. */
+function stopRestForRecordedDraft(){
+  if(REST && REST.timer) clearInterval(REST.timer);
+  REST=null; paintRestHost();
 }
 function focusAfterRest(){
   const target = document.querySelector('#screenBody [data-act="startRest"]') ||
@@ -954,7 +1006,12 @@ function restSay(prefix){
 let DRAFT_STORAGE_FAILED = false;
 let DRAFT_CONFLICT = false;
 let LAST_DRAFT_RAW;       // exact draft this tab last read or wrote
-let RAW_DRAFT = null;     // unreadable bytes, including the empty string
+let RAW_DRAFT = null;     // protected bytes, including the empty string
+let DRAFT_UNIT_UNKNOWN = null; // a valid older draft without reliable unit provenance
+let DRAFT_UNIT_CONVERTED = false;
+/* An orphaned draft cannot adopt a fallback profile until the old mirror has
+   been checked or deliberately archived. Its own unit marker remains truth. */
+let DRAFT_MAIN_PENDING = false;
 function draftCanStart(){
   if(RAW_DRAFT !== null || DRAFT_CONFLICT){ paintStoreFlag(); return false; }
   try{
@@ -967,6 +1024,12 @@ function draftCanStart(){
 }
 function saveDraft(){
   if(!ACTIVE) return true;
+  /* Also cover drafts constructed by older in-page callers, but never infer a
+     unit from the fallback profile after a failed main-record read. */
+  if(ACTIVE.loadUnit !== 'kg' && ACTIVE.loadUnit !== 'lb'){
+    if(LOAD_FAILED || STORAGE_READ_FAILED){ DRAFT_STORAGE_FAILED = true; paintStoreFlag(); return false; }
+    ACTIVE.loadUnit = unit();
+  }
   let ok = false;
   try{
     const current = localStorage.getItem(DRAFT_KEY);
@@ -991,12 +1054,19 @@ function clearDraft(force){
       DRAFT_CONFLICT = true;
     }else{
       localStorage.removeItem(DRAFT_KEY); LAST_DRAFT_RAW = null;
-      DRAFT_CONFLICT = false; RAW_DRAFT = null; ok = true;
+      DRAFT_CONFLICT = false; RAW_DRAFT = null; DRAFT_UNIT_UNKNOWN = null; ok = true;
     }
   }catch(e){}
-  if(ok) DRAFT_STORAGE_FAILED = false;
+  if(ok){ DRAFT_STORAGE_FAILED = false; DRAFT_MAIN_PENDING = false; }
   if(typeof paintStoreFlag === 'function') paintStoreFlag();
   return ok;
+}
+/* Matching start times do not prove that the draft and the saved log contain
+   the same work, especially after a cross-tab race or a failed draft clear. */
+function draftAlreadyRecorded(draft){
+  if(!draft || !Number.isFinite(draft.startedAt)) return false;
+  const sessions=getState().sessions;
+  return Array.isArray(sessions) && sessions.some(s=>s && s.startedAt===draft.startedAt);
 }
 function loadDraft(){
   try{
@@ -1009,22 +1079,73 @@ function loadDraft(){
       if(!dataObject(draft) || !Number.isFinite(draft.startedAt) || !Array.isArray(draft.exercises) ||
          draft.exercises.some(ex => !dataObject(ex) || !Array.isArray(ex.sets))) throw new Error('invalid draft');
     }catch(e){ RAW_DRAFT = raw; return false; }
-    /* If a completed log landed but removing its draft failed, don't reopen
-       the same workout or allow it to be recorded twice after a restart. */
-    if(draft.startedAt != null && !LOAD_FAILED &&
-       (getState().sessions || []).some(s => s.startedAt === draft.startedAt)){
-      clearDraft(); return false;
+    /* Keep even a draft whose start time matches a log: it may contain newer
+       work. Finishing it again is blocked separately; the person can compare
+       and download it before explicitly deciding to discard it. */
+    /* Older drafts have no trustworthy load-unit marker. Never silently use a
+       fallback profile (or guess after an old relabelling); ask before resume. */
+    if(draft.loadUnit !== 'kg' && draft.loadUnit !== 'lb'){
+      RAW_DRAFT = raw; DRAFT_UNIT_UNKNOWN = draft; return false;
     }
     ACTIVE = draft;
+    DRAFT_UNIT_CONVERTED = reconcileActiveDraftUnits();
     return true;
   }catch(e){ return false; }
 }
-function downloadUnreadableDraft(){
-  if(RAW_DRAFT === null) return;
+function reconcileActiveDraftUnits(){
+  if(!ACTIVE || LOAD_FAILED || STORAGE_READ_FAILED || DRAFT_MAIN_PENDING) return false;
+  if(!convertDraftUnits(ACTIVE, profileUnit())) return false;
+  saveDraft(); // if this fails, the in-memory draft and its original disk copy remain protected
+  return true;
+}
+function settlePendingDraft(){
+  if(!DRAFT_MAIN_PENDING) return {converted:false, completed:false};
+  DRAFT_MAIN_PENDING = false;
+  if(ACTIVE && draftAlreadyRecorded(ACTIVE)){
+    /* A recovered log can share a start but lack newer draft work. Keep this
+       tab and the saved bytes, stop the timer, and let the person compare. */
+    stopRestForRecordedDraft(); syncLiveClock(); paintStoreFlag();
+    return {converted:false, completed:true};
+  }
+  return {converted:reconcileActiveDraftUnits(), completed:false};
+}
+function openDraftUnitSheet(){
+  if(!DRAFT_UNIT_UNKNOWN) return;
+  sheet(t('unit.draftTitle'), '<p class="body-sm">' + esc(t('unit.draftQuestion')) + '</p>' +
+    '<div class="row mt-4"><button class="btn" data-act="resolveDraftUnit" data-a1="kg">kg</button>' +
+    '<button class="btn secondary" data-act="resolveDraftUnit" data-a1="lb">lb</button>' +
+    '<button class="btn quiet" data-act="downloadUnreadableDraft">' + esc(t('data.draftDownload')) + '</button></div>');
+}
+function resolveDraftUnit(from){
+  if(!DRAFT_UNIT_UNKNOWN || (from !== 'kg' && from !== 'lb') || LOAD_FAILED || STORAGE_READ_FAILED) return;
+  try{
+    if(DRAFT_CONFLICT || localStorage.getItem(DRAFT_KEY) !== LAST_DRAFT_RAW){
+      DRAFT_CONFLICT = true; paintStoreFlag(); toast(t('data.draftConflictTitle'), 'alert'); return;
+    }
+  }catch(e){ DRAFT_CONFLICT = true; paintStoreFlag(); return; }
+  ACTIVE = DRAFT_UNIT_UNKNOWN;
+  ACTIVE.loadUnit = from;
+  RAW_DRAFT = null; DRAFT_UNIT_UNKNOWN = null;
+  const converted = reconcileActiveDraftUnits();
+  if(!converted) saveDraft();
+  restoreRestFromDraft();
+  closeSheet(); SESSION_SUB = 'live'; go('session');
+  toast(t(converted ? 'unit.draftConverted' : 'session.draftRestored'), 'ok');
+}
+/* When a saved log cannot yet be checked, keep the marked workout open but
+   offer a separate copy. This JSON is not an ordinary importable log. */
+function openPendingMirrorSheet(){
+  if(!DRAFT_MAIN_PENDING || !ACTIVE || !MIRROR_UNCHECKED) return;
+  sheet(t('data.mirrorTitle'), '<p class="hint">' + esc(t('unit.pendingSheet')) + '</p>' +
+    '<div class="modal-actions"><button class="btn primary" data-act="retryPendingMirror">' + esc(t('btn.retry')) + '</button>' +
+    '<button class="btn quiet" data-act="downloadPendingDraft">' + esc(t('data.draftDownload')) + '</button></div>');
+}
+function downloadDraftCopy(data, name){
   let url;
   try{
-    url = URL.createObjectURL(new Blob([RAW_DRAFT],{type:'application/json'}));
-    const a = document.createElement('a');a.href=url;a.download='ancestor-workout-unreadable.json';
+    const raw = typeof data === 'string' ? data : JSON.stringify(data);
+    url = URL.createObjectURL(new Blob([raw],{type:'application/json'}));
+    const a = document.createElement('a');a.href=url;a.download=name;
     document.body.appendChild(a);a.click();a.remove();
     setTimeout(()=>URL.revokeObjectURL(url),1000);
     toast(t('data.exportStarted'),'ok');
@@ -1032,6 +1153,12 @@ function downloadUnreadableDraft(){
     if(url) try{ URL.revokeObjectURL(url); }catch(_e){}
     toast(t('data.exportFailed'),'alert');
   }
+}
+function downloadUnreadableDraft(){
+  if(RAW_DRAFT !== null) downloadDraftCopy(RAW_DRAFT,'ancestor-workout-unreadable.json');
+}
+function downloadPendingDraft(){
+  if(DRAFT_MAIN_PENDING && ACTIVE) downloadDraftCopy(ACTIVE,'ancestor-workout-draft.json');
 }
 
 /* ===================================================================== */
@@ -1177,7 +1304,8 @@ Screens.body = function(){
         if(!ex || !ex.m.some(([mm]) => mm === m)) return;
         const ex2 = EX_BY_ID[e.id];
         const done = (e.sets||[]).filter(x => x && !x.skipped && isSetComplete(x, ex2));
-        if(done.length) hist.push({ date:sess.date, name:t('ex.'+e.id), exId:e.id, sets:done });
+        if(done.length) hist.push({ date:sess.date, name:t('ex.'+e.id), exId:e.id, sets:done,
+          unitOK:sessionLoadMatches(sess,s.profile && s.profile.unit,true), unitAssumed:sess.loadUnit==null });
       });
     });
 
@@ -1200,8 +1328,8 @@ Screens.body = function(){
       { k:t('body.last'), v: r.since !== null ? r.since + '' : '—', u: r.since!==null?'d':'' ,
         d: r.since !== null ? dateLabel(r.last) : esc(t('body.never')) },
       { k:t('body.recovery'), v: Math.round(r.days*10)/10, u:'d', d: esc(t('readiness.label')) },
-      { k:t('readiness.label'), v: Math.min(100, Math.round(r.ratio*100/5)*5), u:'%',
-        d: r.since !== null ? (r.daysLeft>0 ? r.daysLeft+' d '+t('body.left') : t('mst.ready')) : '' },
+      { k:t('readiness.label'), v: r.since !== null ? Math.min(100, Math.round(r.ratio*100/5)*5) : '—', u:r.since !== null ? '%' : '',
+        d: r.since !== null ? (r.daysLeft>0 ? r.daysLeft+' d '+t('body.left') : t('mst.ready')) : esc(t('state.nodata')) },
       { k:t('body.exercises'), v: related.length, d: esc(t('progress.exercise')) }
     ]);
 
@@ -1228,14 +1356,16 @@ Screens.body = function(){
         [{label:t('progress.date')},{label:t('progress.exercise')},
          {label:t('progress.best')},{label:t('progress.sets'),n:true}],
         hist.slice(0,8).map(x => {
-          const ex = EX_BY_ID[x.exId];
-          const b = ex ? bestSetScore(workingSets(x.sets), ex, s.profile) : null;
+          const ex = EX_BY_ID[x.exId], usable=ex && historyLoadUsable(x,ex);
+          const b = usable ? bestSetScore(workingSets(x.sets), ex, s.profile) : null;
           return [esc(dateLabel(x.date)),
                   '<button type="button" class="link-btn" data-act="openExerciseDetail" data-a1="' + x.exId + '">' +
                     esc(x.name) + '</button>',
-                  esc(b ? formatSet(b.set, ex, s.profile) : '—'),
+                  esc(b ? formatSet(b.set, ex, s.profile) : usable ? '—' : t('intel.unitHistoryWithheld')),
                   workingSets(x.sets).length];
         }));
+      if(hist.slice(0,8).some(x=>x.unitAssumed && exerciseUsesRecordedLoad(EX_BY_ID[x.exId],x.sets)))
+        h += '<p class="hint">'+esc(t('intel.unitLegacyAssumed'))+'</p>';
     } else {
       h += '<div class="mt-4">' + emptyState('body.neverBody','body.neverHint','inbox') + '</div>';
     }
@@ -1246,7 +1376,8 @@ Screens.body = function(){
       /* The engine hands over keys, not sentences — see js/engine/recovery.js.
          A factor note is either a phrase key or a count plus a noun key. */
       const note = p.noteKey
-        ? (p.noteN !== undefined ? p.noteN + ' ' + t(p.noteKey) : t(p.noteKey)) +
+        ? (p.noteHours != null ? p.noteHours + ' h · ' : '') +
+          (p.noteN !== undefined ? p.noteN + ' ' + t(p.noteKey) : t(p.noteKey)) +
           (p.noteIrregular ? ', ' + t('rec.sleep.irregular') : '')
         : '';
       h += '<div class="factor"><span class="dot"></span><span class="txt">' + esc(t(p.labelKey)) +
@@ -1254,7 +1385,9 @@ Screens.body = function(){
            '</span><span class="w">' + esc(numExpr('×' + p.f.toFixed(2))) + '</span></div>';
     });
     h += '</div>';
+    const sleep = sleepInput(s, now);
     h += '<div class="uncertain mt-3"><b>' + esc(t('body.missing')) + '</b>' +
+         (sleep.source === 'usual' ? esc(t('sleep.usualWarning', {h:sleep.hours})) + ' ' : '') +
          esc(t('body.estimateNote')) + ' ' + r.observations + ' ' + esc(t('body.observations')) + '.</div>';
     h += '<div class="chips mb-0 mt-3">' +
          lessonsForMuscle(m).map(function(lid){ return '<button class="chip sm" data-act="openLesson" data-a1="' + lid +
@@ -1468,12 +1601,13 @@ function onLabStruct(info){
 /* ------------------------------------------------------------------------
    Exercise detail sheet — one consistent view from Body, Session & Progress.
    ---------------------------------------------------------------------- */
-function openExerciseDetail(exId){
+function openExerciseDetail(exId, dayId, index){
   const ex = EX_BY_ID[exId];
   if(!ex) return;
   const s = getState(), now = Date.now();
   const spec = exLogSpec(ex);
-  const rec = recommend(s, exId, now);
+  const plan = recommendationPlan(s, exId, dayId, index);
+  const rec = recommend(s, exId, now, plan);
   const prev = previousPerformance(s, exId, now + 1);
   const pb = personalBest(exId);
   const hist = exerciseHistory(exId);
@@ -1482,7 +1616,7 @@ function openExerciseDetail(exId){
   const action = prime ? groupAnatomicalAction(prime) : '';
 
   let h = '<div class="chips mb-3">' +
-    '<span class="flag accent">' + esc(targetRangeText(ex)) + '</span>' +
+    '<span class="flag accent">' + esc(targetRangeText(ex, plan)) + '</span>' +
     '<span class="flag plain">' + esc(t('pat.' + ex.pat)) + '</span>' +
     '<span class="flag plain">' + esc(t('equip.' + ex.equip)) + '</span>' +
     '<span class="flag plain">' + esc(t('exd.mode.' + spec.mode)) + '</span>' +
@@ -1528,7 +1662,7 @@ function openExerciseDetail(exId){
   if(s.plan && Array.isArray(s.plan.sessions)){
     s.plan.sessions.forEach(ps => {
       (ps.exercises || []).forEach(pe => {
-        if(pe.id === exId) inPlanRows.push({ dayName: ps.name, sets: pe.sets, rir: pe.rir, rest: s.plan.restSec || 120 });
+        if(pe.id === exId) inPlanRows.push({ dayName: ps.name, sets: pe.sets, rir: pe.rir, plan:pe, rest: s.plan.restSec || 120 });
       });
     });
   }
@@ -1536,7 +1670,7 @@ function openExerciseDetail(exId){
     h += '<p class="eyebrow mb-2">' + esc(t('plan.tabPlan')) + '</p>' +
          '<div class="chips mb-3">' +
          inPlanRows.map(pr =>
-           '<span class="flag ok">' + esc(pr.dayName) + ' · ' + esc(numExpr(pr.sets + ' × ' + targetRangeText(ex))) +
+           '<span class="flag ok">' + esc(pr.dayName) + ' · ' + esc(numExpr(pr.sets + ' × ' + targetRangeText(ex, pr.plan))) +
            ' · RIR ' + pr.rir + ' · ' + esc(t('session.rest')) + ' ' + pr.rest + 's</span>'
          ).join('') + '</div>';
   }
@@ -1561,7 +1695,7 @@ function openExerciseDetail(exId){
            '</div>';
     }
   } else {
-    h += '<p class="hint mb-3">' + esc(t('log.noPrev')) + '</p>';
+    h += '<p class="hint mb-3">' + esc(t(rec && rec.unitUnclear ? 'intel.unitHistoryWithheld' : 'log.noPrev')) + '</p>';
   }
 
   if(rec){
@@ -1569,7 +1703,8 @@ function openExerciseDetail(exId){
     const whyLine = (rec.reasons && rec.reasons[0]) ? rec.reasons[0].text : '';
     const sameText = (rec.kind === 'baseline') || !whyLine || (recLine === esc(whyLine));
     h += '<div class="banner info mb-0 mt-3"><span class="ic">i</span><span>' +
-         recLine + (sameText ? '' : '<br>' + esc(whyLine)) + '</span></div>';
+         recLine + (sameText ? '' : '<br>' + esc(whyLine)) +
+         (rec.unitAssumed ? '<br>' + esc(t('intel.unitLegacyAssumed')) : '') + '</span></div>';
   }
 
   if(subs.length){
@@ -1589,7 +1724,8 @@ function openExerciseDetail(exId){
          : (targetDay
              ? '<button type="button" class="btn quiet sm" data-act="addExerciseToPlan" data-a1="' + targetDay + '" data-a2="' + exId + '">+ ' + esc(t('plan.tabPlan')) + '</button>'
              : '')) +
-       '<button type="button" class="btn quiet sm" data-act="openWhy" data-a1="progression" data-a2="' + exId + '">' +
+       '<button type="button" class="btn quiet sm" data-act="openWhy" data-a1="progression" data-a2="' + exId + '"' +
+       (dayId != null ? ' data-a3="' + esc(dayId) + '"' + (Number.isInteger(index) ? ' data-a4="' + index + '" data-t4="l"' : '') : '') + '>' +
        esc(t('sci.whyOpen')) + '</button></div>';
 
   sheet(t('ex.' + ex.id), h);
@@ -1606,10 +1742,14 @@ Screens.progress = function(){
   const periodLabel = PROG_PERIOD === 0 ? t('progress.pall')
                     : PROG_PERIOD === 30 ? t('progress.p30') : t('progress.p90');
 
+  const recorded = intelligenceRecordedSessions(s,now);
   let h = '<div class="masthead masthead-progress"><div>' +
-          '<p class="masthead-idx">' + s.sessions.length + ' ' + esc(t('progress.sessions').toLowerCase()) + '</p>' +
+          '<p class="masthead-idx">' + recorded.length + ' ' + esc(t('progress.sessions').toLowerCase()) + '</p>' +
           '<h1 class="masthead-title">' + esc(t('progress.title')) + '</h1></div>' +
           '<span class="flag plain">' + esc(periodLabel) + '</span></div>' + progressGroupNav('progress');
+
+  h += journeyFold('progress-intelligence', t('intel.title'), t('intel.summary'), true) +
+       intelligenceOverview(s, now) + '</div></details>';
 
   if(LAST_SUMMARY){
     const bits = [];
@@ -1620,16 +1760,17 @@ Screens.progress = function(){
   }
 
   /* --- overview --- */
-  const inPeriod = s.sessions.filter(x => x.date >= from);
-  const vol = volumeByMuscle(s, from);
-  const totalVol = Object.keys(vol).reduce((a,k)=>a+vol[k],0);
+  const inPeriod = recorded.filter(x => +x.date >= from);
+  const vol = volumeByMuscle(s, from, now);
+  const uncertainVolume=inPeriod.some(sess=>sessionHasUncertainLoads(sess,s));
+  const totalVol = uncertainVolume ? null : Object.keys(vol).reduce((a,k)=>a+vol[k],0);
   const prCount = inPeriod.length ? countPRs(s, from) : 0;
   h += '<div class="sect"><h2 class="sub">' + esc(t('progress.overview')) + '</h2><span class="rule"></span>' +
        '<span class="aside">' + esc(periodLabel) + '</span></div>';
   h += metricsBlock([
     { k:t('progress.sessions'), v: inPeriod.length, d: esc(periodLabel), numKey:'prog.sessions' },
-    { k:t('progress.volume'), v: totalVol === null ? '—' : Math.round(totalVol/1000), u:'k',
-      d: esc(totalVol === null ? t('log.notApplicable') : t('progress.volumeDef')), numKey:'prog.vol' },
+    { k:t('progress.volume'), v: totalVol === null ? '—' : Math.round(totalVol/1000), u:totalVol === null ? '' : 'k',
+      d: esc(totalVol === null ? t('intel.unitVolumeWithheld') : t('progress.volumeDef')), numKey:'prog.vol' },
     { k:t('body.trend'), v: t('trend.' + overallTrend(s, 21, now)) },
     { k:t('progress.pr'), v: prCount, d: esc(t('progress.prDef')), numKey:'prog.pr' }
   ]);
@@ -1655,7 +1796,9 @@ Screens.progress = function(){
                                       short: esc(t('mg.'+m)).slice(0,3).toUpperCase() }))
                         .filter(r => r.v > 0);
   h += '<div class="panel mt-3">';
-  if(volRows.length){
+  if(uncertainVolume){
+    h += '<div class="uncertain">'+esc(t('intel.unitVolumeWithheld'))+'</div>';
+  } else if(volRows.length){
     h += barChart({ title: t('progress.volume'), period: periodLabel, unit: unit() + '·reps', rows: volRows, highlightMax: true });
   } else {
     h += '<div class="uncertain"><b>' + esc(t('log.notApplicable')) + '</b> ' +
@@ -1670,8 +1813,9 @@ Screens.progress = function(){
 
   /* --- per-exercise detail --- */
   const exIds = [];
-  s.sessions.forEach(x => (x.exercises||[]).forEach(e => {
-    if(exIds.indexOf(e.id) < 0 && EX_BY_ID[e.id]) exIds.push(e.id); }));
+  recorded.forEach(x => (x.exercises||[]).forEach(e => {
+    const ex = EX_BY_ID[e.id];
+    if(ex && workingSets(e.sets).some(st => isSetComplete(st, ex)) && exIds.indexOf(e.id) < 0) exIds.push(e.id); }));
   if(!PROG_EX || exIds.indexOf(PROG_EX) < 0) PROG_EX = exIds[0];
   const progEx = EX_BY_ID[PROG_EX];
 
@@ -1690,7 +1834,7 @@ Screens.progress = function(){
   h += '<div class="chips mb-3">' +
        exIds.map(id => '<button class="chip sm ' + (PROG_EX===id?'on':'') + '" data-act="setProgEx" data-a1="' + id + '">' + esc(t('ex.'+id)) + '</button>').join('') + '</div>';
 
-  const eps = exerciseHistory(PROG_EX).filter(h2 => h2.date >= from).map(h2 => {
+  const eps = exerciseHistory(PROG_EX).filter(h2 => h2.date >= from && historyLoadUsable(h2,progEx)).map(h2 => {
     const b = bestSetScore(workingSets(h2.sets), progEx, s.profile);
     return b && b.metrics.score !== null && b.metrics.basis === 'e1rm'
       ? { label: dateLabel(h2.date), v: b.metrics.score, best: false } : null;
@@ -1724,13 +1868,18 @@ Screens.progress = function(){
                      period: periodLabel, unit: t('c.sets'),
                      label: t('progress.sets'), points: setPts });
   } else {
-    const pts = sessionSeries(s, PROG_EX, from);
+    const pts = sessionSeries(s, PROG_EX, from, now);
     h += lineChart({ title: t('ex.'+PROG_EX) + ' — ' + t(chartLabelKey(progEx)),
                      period: periodLabel, unit: chartUnit(progEx, unit()),
                      label: t(chartLabelKey(progEx)), points: pts });
   }
   h += '<p class="hint mt-2">' +
        esc(t('chart.basis')) + ': ' + esc(t(chartBasisKey(progEx, s.profile))) + ' · ' + esc(t('hist.note')) + '</p>';
+  const unitRows=exerciseHistory(PROG_EX,s,now).filter(r=>r.date>=from),
+    withheld=unitRows.filter(r=>!historyLoadUsable(r,progEx)).length;
+  if(withheld) h += '<p class="uncertain">'+esc(t('intel.unitChartWithheld',{n:withheld}))+'</p>';
+  if(unitRows.some(r=>r.unitAssumed && exerciseUsesRecordedLoad(progEx,r.sets)))
+    h += '<p class="hint">'+esc(t('intel.unitLegacyAssumed'))+'</p>';
   h += '</div>';
 
   } else {
@@ -1749,35 +1898,51 @@ Screens.progress = function(){
        '<th class="end">' + esc(t('progress.sets')) + '</th>' +
        '<th class="end">' + esc(t('progress.best')) + '</th>' +
        '<th class="end">' + esc(t('hist.edit')) + '</th></tr></thead><tbody>';
-  const rows = s.sessions.filter(x => x.date >= from).sort((a,b)=>b.date-a.date).slice(0,40);
+  const rows = s.sessions.filter(x => {
+    const date=intelligenceSessionTime(x && x.date); return date!==null && date>=from;
+  }).sort((a,b)=>intelligenceSessionTime(b.date)-intelligenceSessionTime(a.date)).slice(0,40);
   if(!rows.length){
     h += '<tr><td colspan="5" class="td-empty">' +
          esc(t('state.noresult')) + '</td></tr>';
   }
   rows.forEach(sess => {
-    (sess.exercises||[]).forEach((e,i) => {
+    const sessionIndex = s.sessions.indexOf(sess), completed=intelligenceSessionTime(sess.date);
+    const sessionDate=completed ? dateLabel(completed) : '—';
+    let firstVisible = true;
+    (sess.exercises||[]).forEach(e => {
       const ex = EX_BY_ID[e.id]; if(!ex) return;
-      const done = workingSets(e.sets);
+      const done = workingSets(e.sets).filter(set=>isSetComplete(set,ex));
       if(!done.length) return;
-      const b = bestSetScore(done, ex, s.profile);
+      const usable=!exerciseUsesRecordedLoad(ex,done) || sessionLoadMatches(sess,s.profile.unit,true);
+      const b = usable ? bestSetScore(done, ex, s.profile) : null;
       const idx = (sess.exercises||[]).indexOf(e);
-      /* The date cell is the only place that is per session rather than per
-         row, so the session's own actions live there: one control, one sheet. */
-      h += '<tr><td>' + (i===0
-             ? '<span class="td-date">' + esc(dateLabel(sess.date)) + '</span>' +
-               '<button class="link-btn" data-act="openPrintRecord" data-a1="' + sess.id + '" ' +
-               'aria-label="' + esc(t('pa.printRecord')) + ' · ' + esc(dateLabel(sess.date)) + '">' +
-               esc(t('pa.printShort')) + '</button>'
+      /* The date and print action belong to the first displayed performance,
+         even when an earlier planned exercise has no recorded working set. */
+      h += '<tr><td>' + (firstVisible
+             ? '<span class="td-date">' + esc(sessionDate) + '</span>' +
+               '<button class="link-btn" data-act="openPrintRecord" data-a1="' + esc(sess.id) + '" data-a2="' + sessionIndex + '" data-t2="n" ' +
+               'aria-label="' + esc(t('pa.printRecord')) + ' · ' + esc(sessionDate) + '">' +
+               esc(t('pa.printShort')) + '</button>' +
+               (sess.decisionSnapshot ? intelWorkoutReviewButton(sess,sessionIndex) : '') +
+               (sess.decisionSnapshot && sess.decisionSnapshot.sequence && intelligenceResponseId(sess) &&
+                intelligenceResponseUnique(s.sessions,sess.id) === sess
+                 ? '<button type="button" class="link-btn" data-act="openIntelSequence" data-a1="' + esc(sess.id) + '" ' +
+                   'aria-label="' + esc(t('intel.sequenceReview') + ' · ' + sessionDate) + '">' +
+                   esc(t('intel.sequenceReview')) + '</button>' : '')
              : '') + '</td>' +
            '<td><button type="button" class="link-btn" data-act="openExerciseDetail" data-a1="' + e.id + '">' +
            esc(t('ex.'+e.id)) + '</button></td><td class="n">' + done.length + '</td>' +
-           '<td class="n">' + esc(b ? formatSet(b.set, ex, s.profile) : '—') + '</td>' +
-           '<td class="n"><button class="btn quiet sm" data-act="openSessionEditor" data-a1="' + sess.id +
-           '" data-a2="' + idx + '" data-t2="l">' + esc(t('hist.edit')) + '</button></td></tr>';
+           '<td class="n">' + esc(b ? formatSet(b.set, ex, s.profile) : usable ? '—' : t('intel.unitHistoryWithheld')) + '</td>' +
+           '<td class="n"><button class="btn quiet sm" data-act="openSessionEditor" data-a1="' + esc(sess.id) +
+           '" data-a2="' + idx + '" data-t2="l" data-a3="' + sessionIndex + '" data-t3="n">' + esc(t('hist.edit')) + '</button></td></tr>';
+      firstVisible = false;
     });
   });
   h += '</tbody></table></div></div>';
   h += '<p class="hint">' + esc(t('hist.recalcNote')) + '</p>';
+  if(rows.some(sess=>sess.loadUnit==null && sessionLoadMatches(sess,s.profile.unit,true) &&
+    (sess.exercises || []).some(row=>row && exerciseUsesRecordedLoad(EX_BY_ID[row.id],workingSets(row.sets)))))
+    h += '<p class="hint">'+esc(t('intel.unitLegacyAssumed'))+'</p>';
 
   h += '</div></details>';
   h += journeyFold('progress-records', t('progress.pr'), '');
@@ -1792,7 +1957,7 @@ Screens.progress = function(){
     const ex = EX_BY_ID[id]; if(!ex) return;
     const pb = personalBest(id); if(!pb) return;
     const hist = exerciseHistory(id);
-    if(hist.length < 2) return;                 // a baseline is not a record
+    if(hist.length < 2 || recordKind(s, id, pb.sets, {excludeRow:{date:pb.date}}) !== 'pr') return;
     any = true;
     h += '<tr><td>' + esc(t('ex.'+id)) + '</td><td class="n">' +
          esc(formatSet(pb.set, ex, s.profile)) + '</td><td class="n">' +
@@ -1813,8 +1978,10 @@ Screens.progress = function(){
 };
 
 function bodyweightTrendPanel(s){
-  const list = (s.bodyweights || []).slice().sort((a,b) => a.date - b.date);
-  const u = unit();
+  const u = unit(), now=Date.now(), all=Array.isArray(s.bodyweights) ? s.bodyweights : [];
+  const list=all.filter(b=>b && typeof b.date==='number' && Number.isFinite(b.date) && b.date>0 && b.date<=now &&
+    typeof b.w==='number' && Number.isFinite(b.w) && b.w>0 && bodyweightUnitMatches(b,u,true)).slice().sort((a,b)=>a.date-b.date);
+  const omitted=all.length-list.length, assumed=list.some(b=>b.unit==null);
   const latest = list.length ? list[list.length - 1] : null;
   let avg7 = null;
   if(list.length >= 2){
@@ -1826,15 +1993,15 @@ function bodyweightTrendPanel(s){
           esc(t('bw.log')) + '</button></span></div>';
   h += '<div class="panel">';
   if(!list.length){
-    h += '<p class="body-sm mb-3">' + esc(t('bw.empty')) + '</p>' +
+    h += '<p class="body-sm mb-3">' + esc(t(all.length ? 'intel.weightTrendNone' : 'bw.empty')) + '</p>' +
          '<button type="button" class="btn quiet sm" data-act="openSheet" data-a1="bw">+ ' + esc(t('bw.log')) + '</button>';
   } else {
     h += '<div class="chips mb-3">' +
-         '<span class="flag accent">' + esc(t('bw.latest')) + ': ' + latest.w + ' ' + esc(u) + '</span>' +
+         '<span class="flag accent">' + esc(t('bw.latest')) + ': ' + weightNumber(latest.w) + ' ' + esc(u) + '</span>' +
          (avg7 !== null ? '<span class="flag plain">' + esc(t('bw.rolling')) + ': ' + avg7 + ' ' + esc(u) + '</span>' : '') +
          '<span class="flag plain">' + list.length + ' ' + esc(t('sleep.entries')) + '</span></div>';
     if(list.length >= 2){
-      const pts = list.slice(-24).map(b => ({ label: dateLabel(b.date), v: b.w, best: false, text: b.w + ' ' + u }));
+      const pts = list.slice(-24).map(b => ({ label: dateLabel(b.date), v: b.w, best: false, text: weightNumber(b.w) + ' ' + u }));
       h += lineChart({ title: t('profile.bodyweight'), period: list.length + ' ' + t('sleep.entries'),
                        unit: u, label: t('profile.bodyweight'), points: pts });
     } else {
@@ -1842,6 +2009,8 @@ function bodyweightTrendPanel(s){
     }
     h += '<p class="hint mt-2">' + esc(t('modB.s4.cap')) + '</p>';
   }
+  if(assumed) h+='<p class="hint mt-2">'+esc(t('intel.weightTrendAssumed'))+'</p>';
+  if(omitted) h+='<p class="uncertain mt-2">'+esc(t('intel.weightTrendExcluded',{n:omitted}))+'</p>';
   h += '</div>';
   return h;
 }
@@ -1857,13 +2026,18 @@ function countPRs(s, from){
   const cutoff = from || 0;
   let n = 0;
   (s.sessions || []).forEach(sess => {
-    if(sess.date < cutoff) return;
+    const date = sess && num(sess.date);
+    if(date === null || date <= 0 || date < cutoff || date > Date.now()) return;
+    const byId = new Map();
     (sess.exercises || []).forEach(e => {
-      /* exerciseHistory() is the only place that decides what counts as a
-         completed set, so the row is looked up there rather than re-derived. */
-      const row = exerciseHistory(e.id).filter(h => h.sessionId === sess.id)[0];
-      if(!row) return;
-      if(recordKind(s, e.id, row.sets, { excludeRow: row }) === 'pr') n++;
+      const ex=EX_BY_ID[e.id];if(!ex) return;
+      const done=workingSets(e.sets).filter(st=>isSetComplete(st,ex));
+      if(done.length) byId.set(e.id,(byId.get(e.id)||[]).concat(done));
+    });
+    /* Group identical exercise rows within this actual session. Imported
+       duplicate session IDs are not a safe way to identify its performance. */
+    byId.forEach((sets,id)=>{
+      if(recordKind(s,id,sets,{excludeRow:{date:date}})==='pr') n++;
     });
   });
   return n;
@@ -1893,49 +2067,114 @@ function sampleChart(){
    re-rendering, and every change goes through updateSet / deleteSet, which
    save once and leave no cached figure behind.
    ===================================================================== */
-let EDIT = null;
+let EDIT = null, HISTORY_UNIT_CONFIRM = null, HISTORY_DELETE_CONFIRM = null, WEIGHT_UNIT_CONFIRM = null;
 
-function openSessionEditor(sessionId, exIdx){
-  const sess = findSession(sessionId);
-  if(!sess || !sess.exercises[exIdx]) return;
-  EDIT = { sessionId: sessionId, exIdx: exIdx,
+/* Unit confirmation applies to every recorded weight and assistance number in
+   the workout. Malformed values must not be silently stamped as converted. */
+function historyUnitValuesValid(session){
+  return !!(session && Array.isArray(session.exercises) && session.exercises.every(row=>row &&
+    (row.sets==null || Array.isArray(row.sets)) && (row.sets || []).every(set=>
+      set && typeof set==='object' && !Array.isArray(set) && ['w','a'].every(key=>{
+        const raw=set[key]; return raw==null || raw==='' || (num(raw)!==null && num(raw)>=0);
+      }))));
+}
+function historyUnitValuesHtml(session){
+  let h='';
+  (session.exercises || []).forEach(row=>{
+    if(!row || !Array.isArray(row.sets)) return;
+    row.sets.forEach((set,i)=>{
+      if(!set || typeof set!=='object') return;
+      const values=[];
+      [['w','intel.unitInspectWeight'],['a','intel.unitInspectAssist']].forEach(([key,label])=>{
+        if(set[key]!=null && set[key]!=='') values.push(t(label,{n:String(set[key])}));
+      });
+      if(!values.length) return;
+      const name=EX_BY_ID[row.id] ? t('ex.'+row.id) : String(row.id || '—');
+      h+='<p class="hint">'+esc(t('intel.unitInspectRow',{exercise:name,n:i+1,values:values.join(' · ')}))+'</p>';
+    });
+  });
+  return h || '<p class="hint">'+esc(t('intel.unitNoValues'))+'</p>';
+}
+
+function openSessionEditor(sessionId, exIdx, sessionIndex){
+  const sess = findSession(sessionId,sessionIndex);
+  if(!sess || !sess.exercises[exIdx] || !Array.isArray(sess.exercises[exIdx].sets)) return;
+  HISTORY_UNIT_CONFIRM=null; HISTORY_DELETE_CONFIRM=null;
+  EDIT = { sessionId: sessionId, sessionIndex:getState().sessions.indexOf(sess), sessionRef:sess,
+           exerciseRef:sess.exercises[exIdx], exIdx:exIdx,
            draft: sess.exercises[exIdx].sets.map(x => Object.assign({}, x)) };
   renderSessionEditor();
+}
+/* Stale controls must not edit a different row after another operation or tab
+   replaces/reorders the state, even if the imported IDs are duplicated. */
+function editedSession(){
+  if(!EDIT) return null;
+  const sess = findSession(EDIT.sessionId,EDIT.sessionIndex);
+  return sess === EDIT.sessionRef && sess.exercises[EDIT.exIdx] === EDIT.exerciseRef ? sess : null;
 }
 
 function renderSessionEditor(){
   if(!EDIT) return;
-  const sess = findSession(EDIT.sessionId);
+  const sess = editedSession();
   if(!sess){ EDIT = null; closeSheet(); return; }
   const e = sess.exercises[EDIT.exIdx];
   if(!e){ EDIT = null; closeSheet(); return; }
   const ex = EX_BY_ID[e.id];
-  const spec = exLogSpec(ex);
-  const u = unit();
-  let h = '<p class="body-sm mb-3">' + esc(t('hist.hint')) + '</p>';
+  const spec = exLogSpec(ex), u=profileUnit();
+  const unitUnclear=!sessionLoadMatches(sess,u,true), legacy=sess.loadUnit==null && !unitUnclear;
+  let h = (STORE_CONFLICT ? '<p class="banner warn" role="status" data-storage-sheet-warning>' + esc(t('unit.editorConflict')) + '</p>' : '') +
+          '<p class="body-sm mb-3">' + esc(t('hist.hint')) + '</p>';
+  if(unitUnclear || legacy){
+    const marker=['kg','lb'].includes(sess.loadUnit) ? sess.loadUnit : '—';
+    const checksum=intelligenceResponseChecksum([sess,EDIT.exIdx,u]);
+    const validValues=historyUnitValuesValid(sess), pending=HISTORY_UNIT_CONFIRM;
+    h += '<div class="panel inset" data-history-unit-review><p class="uncertain">'+
+      esc(t(unitUnclear ? 'intel.unitEditorUnclear' : 'intel.unitEditorLegacy',{marker:marker,unit:u}))+'</p>'+
+      '<p class="hint">'+esc(t('intel.unitEditorHelp'))+'</p>'+historyUnitValuesHtml(sess)+
+      (validValues ? '' : '<p class="uncertain">'+esc(t('intel.unitInvalidValues'))+'</p>');
+    if(pending && pending.session===sess){
+      h += '<p class="uncertain" data-unit-confirm tabindex="-1">'+
+        esc(t('intel.unitConfirmDialog',{from:pending.chosen,to:pending.current}))+'</p><div class="row">'+
+        '<button type="button" class="btn sm" data-act="confirmHistoryUnit">'+esc(t('btn.confirm'))+'</button>'+
+        '<button type="button" class="btn quiet sm" data-act="cancelHistoryUnit">'+esc(t('btn.cancel'))+'</button></div>';
+    }else{
+      h += '<div class="row">'+['kg','lb'].map(x=>'<button type="button" class="btn quiet sm" data-act="resolveHistoryUnit" data-a1="'+x+
+        '" data-a2="'+esc(checksum)+'"'+(validValues ? '' : ' disabled')+'>'+esc(t('intel.unitConfirmChoice',{unit:x}))+'</button>').join('')+'</div>';
+    }
+    h += '</div>';
+  }
+  if(spec.unilateral && EDIT.draft.some(set=>['rL','rR','tL','tR'].some(k=>set[k] != null)))
+    h += '<p class="hint">' + esc(t('intel.sideEditWarning')) + '</p>';
   h += '<div class="panel-hd mb-3"><h3 class="sub">' +
        esc(t('ex.'+e.id)) + '</h3><span class="hint">' + esc(dateLabel(sess.date)) + '</span></div>';
 
   EDIT.draft.forEach((set, i) => {
     h += '<div class="setcard" style="padding:var(--s3)">';
     h += '<div class="set-head"><span class="eyebrow">' + esc(t('hist.setRow', { n:i+1 })) + '</span>' +
-         (set.warmup ? '<span class="flag sm plain">' + esc(t('hist.warmupRow')) + '</span>' : '') + '</div>';
+         (set.skipped ? '<span class="flag sm plain">' + esc(t('session.skipped')) + '</span>' :
+          set.warmup ? '<span class="flag sm plain">' + esc(t('hist.warmupRow')) + '</span>' : '') + '</div>';
+    if(set.skipped){
+      h += '<button class="btn danger sm" data-act="deleteEditedSet" data-a1="' + i + '" data-t1="l">' + esc(t('hist.delSet')) + '</button></div>';
+      return;
+    }
     h += '<div class="editrow">';
     spec.fields.concat(spec.optional).forEach(f => {
       if(f.key === 'rir') return;
       let val = set[f.attr];
       if(f.key === 'distance') val = (val === '' || val === null) ? '' : (Math.round(toDisplayDistance(+val, u)*10)/10);
+      else if((f.key === 'load' || f.key === 'added' || f.key === 'assist') && val !== '' && val != null && Number.isFinite(+val)) val = weightNumber(+val);
       const labelKey = f.key === 'load' ? (spec.loadRole === 'added' ? 'log.added' : 'log.load') : f.labelKey;
       h += '<div class="fld"><label class="fld-cap" for="ed_' + i + '_' + f.attr + '">' +
            esc(t(labelKey)) + '</label>' +
-           '<input id="ed_' + i + '_' + f.attr + '" type="number" inputmode="decimal" step="' + f.step + '" placeholder="—" value="' +
+           '<input id="ed_' + i + '_' + f.attr + '" type="number" min="0" inputmode="decimal" step="' + f.step + '" placeholder="—" value="' +
            esc(val === null || val === undefined ? '' : val) + '" data-in="editField" data-a1="' + i + '" data-t1="l" data-a2="' +
            f.attr + '" data-t3="v"><span class="u">' +
            esc(f.key === 'distance' ? distanceUnit(u)
              : (f.key === 'time' ? t('log.unit.s')
-             : (f.key === 'reps' ? t('log.repsShort') : u))) + '</span></div>';
+             : (f.key === 'reps' ? t('log.repsShort') : unitUnclear ? '?' : u))) + '</span></div>';
     });
-    h += '<button class="btn sm" data-act="saveEditedSet" data-a1="' + i + '" data-t1="l">' + esc(t('hist.save')) + '</button>';
+    h += '<button class="btn sm" data-act="saveEditedSet" data-a1="' + i + '" data-t1="l"' +
+      (unitUnclear && exerciseUsesRecordedLoad(ex,[set]) ? ' disabled' : '') + '>' + esc(t('hist.save')) + '</button>';
     h += '<button class="btn quiet sm" data-act="markWarmupEditedSet" data-a1="' + i + '" data-t1="l" aria-pressed="' +
          (set.warmup ? 'true' : 'false') + '">' + esc(t('hist.warmupRow')) + '</button>';
     h += '<button class="btn danger sm" data-act="deleteEditedSet" data-a1="' + i + '" data-t1="l">' + esc(t('hist.delSet')) + '</button>';
@@ -1944,8 +2183,53 @@ function renderSessionEditor(){
 
   h += '<div class="row mt-4">' +
        '<button class="btn" data-act="closeSessionEditor">' + esc(t('btn.done')) + '</button>' +
-       '<button class="btn danger" data-act="deleteWholeSession">' + esc(t('hist.delSession')) + '</button></div>';
+       (HISTORY_DELETE_CONFIRM ? '</div><div class="panel inset" data-history-delete-review><p class="uncertain">'+
+         esc(t('hist.deleteSessionConfirm'))+'</p><div class="row">'+
+         '<button type="button" class="btn quiet" data-act="cancelHistoryDelete" data-history-delete-cancel>'+esc(t('btn.cancel'))+'</button>'+
+         '<button type="button" class="btn danger" data-act="confirmHistoryDelete">'+esc(t('btn.delete'))+'</button></div></div>' :
+         '<button class="btn danger" data-act="deleteWholeSession">' + esc(t('hist.delSession')) + '</button></div>');
   sheet(t('hist.title'), h);
+  const focus=document.querySelector('#sheetHost [data-history-delete-cancel], #sheetHost [data-unit-confirm]'); if(focus) focus.focus();
+}
+
+/* The confirmation is an in-page second step, not a blocking native confirm.
+   While it is open, storage events can be processed. The protected draft,
+   source checksum, input and storage guards are rechecked at the final click.
+   localStorage is not an atomic compare-and-swap across tabs. */
+function historyUnitClean(sess){
+  return !!(EDIT && sess && editedSession()===sess && sess.exercises[EDIT.exIdx] &&
+    JSON.stringify(EDIT.draft)===JSON.stringify(sess.exercises[EDIT.exIdx].sets));
+}
+function historyUnitFresh(p){
+  return !!(p && historyUnitClean(p.session) && EDIT.exIdx===p.exIdx && historyUnitValuesValid(p.session) &&
+    getState()===p.state && p.state.profile.unit===p.current && ['kg','lb'].includes(p.current) &&
+    intelligenceResponseChecksum([p.session,p.exIdx,p.current])===p.expected && !intelTimeProtected());
+}
+function resolveHistoryUnit(chosen,expected){
+  if(!['kg','lb'].includes(chosen) || !EDIT) return;
+  const s=getState(), sess=editedSession(), p={state:s,session:sess,exIdx:EDIT.exIdx,
+    current:s.profile && s.profile.unit,chosen:chosen,expected:expected};
+  if(!historyUnitFresh(p)){toast(t(historyUnitClean(sess) ? 'intel.unitEditorStale' : 'intel.unitEditorUnsaved'),'alert');return;}
+  HISTORY_DELETE_CONFIRM=null; HISTORY_UNIT_CONFIRM=p; renderSessionEditor();
+}
+function cancelHistoryUnit(){ HISTORY_UNIT_CONFIRM=null; renderSessionEditor(); }
+function confirmHistoryUnit(){
+  const p=HISTORY_UNIT_CONFIRM;
+  if(!historyUnitFresh(p)){toast(t('intel.unitEditorStale'),'alert');return;}
+  const sess=p.session, original=sess.exercises, hadUnit=Object.prototype.hasOwnProperty.call(sess,'loadUnit'), oldUnit=sess.loadUnit,
+    hadFlag=Object.prototype.hasOwnProperty.call(sess,'unitUncertain'), oldFlag=sess.unitUncertain;
+  const replacement=JSON.parse(JSON.stringify(original));
+  if(p.chosen!==p.current) convertExerciseWeights(replacement,p.chosen,p.current);
+  sess.exercises=replacement; sess.loadUnit=p.current; delete sess.unitUncertain;
+  if(!saveState()){
+    sess.exercises=original;
+    if(hadUnit) sess.loadUnit=oldUnit; else delete sess.loadUnit;
+    if(hadFlag) sess.unitUncertain=oldFlag; else delete sess.unitUncertain;
+    toast(t('intel.writeFailed'),'alert'); return;
+  }
+  HISTORY_UNIT_CONFIRM=null; EDIT.exerciseRef=sess.exercises[EDIT.exIdx];
+  EDIT.draft=EDIT.exerciseRef.sets.map(x=>Object.assign({},x));
+  savedToast('intel.saved'); render(); renderSessionEditor();
 }
 
 function editField(i, attr, v){
@@ -1956,44 +2240,89 @@ function editField(i, attr, v){
 }
 function saveEditedSet(i){
   if(!EDIT || !EDIT.draft[i]) return;
-  const sess = findSession(EDIT.sessionId);
+  const sess = editedSession();
   const e = sess && sess.exercises[EDIT.exIdx]; if(!e) return;
   const ex = EX_BY_ID[e.id];
   const set = EDIT.draft[i];
-  if(!isSetComplete(set, ex)){ toast(t('session.empty')); return; }
-  const patch = normaliseLoggedSet(set, ex);
-  if(set.warmup !== e.sets[i].warmup) patch.warmup = !!set.warmup;
-  updateSet(EDIT.sessionId, EDIT.exIdx, i, patch);
-  EDIT.draft[i] = Object.assign({}, findSession(EDIT.sessionId).exercises[EDIT.exIdx].sets[i]);
-  toast(t('hist.edited'), 'ok');
+  if(set.skipped) return;
+  if(exerciseUsesRecordedLoad(ex,[set]) && !sessionLoadMatches(sess,profileUnit(),true)){
+    toast(t('intel.unitEditorBlocked'),'alert'); return;
+  }
+  /* History edits only the shared value; a stale imported live-split flag
+     must not demand matching hidden side inputs. */
+  const shared = Object.assign({},set,{lrSplit:false});
+  if(!isSetComplete(shared, ex)){
+    toast(missingFields(shared, ex).indexOf('invalidNonnegative') >= 0 ? t('log.invalidNonnegative') : t('session.empty'));
+    return;
+  }
+  /* The history editor exposes only the combined value. Never promote a
+     legacy pair into a confirmed split; retain its raw fields but invalidate
+     their provenance if that combined value is corrected. */
+  const previous = e.sets[i];
+  const patch = normaliseLoggedSet(Object.assign({},set,{lrSplit:false}), ex);
+  /* Some imported saved sets incorrectly retain the live-editor toggle.
+     Patching a shared history value must not keep validating hidden sides as
+     if that editor were still open. Preserve the original side fields. */
+  if(previous.lrSplit === true) patch.lrSplit = false;
+  if(isUnilateral(ex) && ['rL','rR','tL','tR'].some(k=>previous[k] != null) &&
+     (num(set.r) !== num(previous.r) || num(set.t) !== num(previous.t))) patch.sideCapture = 'edited-summary';
+  if(set.warmup !== previous.warmup) patch.warmup = !!set.warmup;
+  if(!updateSet(EDIT.sessionId, EDIT.exIdx, i, patch, EDIT.sessionIndex)) return;
+  EDIT.draft[i] = Object.assign({}, sess.exercises[EDIT.exIdx].sets[i]);
+  savedToast('hist.edited');
   render(); renderSessionEditor();
 }
 function markWarmupEditedSet(i){
-  if(!EDIT || !EDIT.draft[i]) return;
+  if(!EDIT || !EDIT.draft[i] || EDIT.draft[i].skipped) return;
+  const sess = editedSession(); if(!sess) return;
   EDIT.draft[i].warmup = !EDIT.draft[i].warmup;
-  const sess = findSession(EDIT.sessionId);
-  if(sess && sess.exercises[EDIT.exIdx] && sess.exercises[EDIT.exIdx].sets[i]){
-    updateSet(EDIT.sessionId, EDIT.exIdx, i, { warmup: !!EDIT.draft[i].warmup });
+  if(sess.exercises[EDIT.exIdx] && sess.exercises[EDIT.exIdx].sets[i]){
+    updateSet(EDIT.sessionId, EDIT.exIdx, i, { warmup: !!EDIT.draft[i].warmup }, EDIT.sessionIndex);
     render();
   }
   renderSessionEditor();
 }
 function deleteEditedSet(i){
   if(!EDIT) return;
-  const sess = findSession(EDIT.sessionId);
-  if(!sess || !sess.exercises[EDIT.exIdx]) return;
-  deleteSet(EDIT.sessionId, EDIT.exIdx, i);
-  pruneEmptySessions();
-  const s2 = findSession(EDIT.sessionId);
-  if(!s2 || !s2.exercises[EDIT.exIdx]){ EDIT = null; closeSheet(); toast(t('hist.setDeleted')); render(); return; }
-  EDIT.draft = s2.exercises[EDIT.exIdx].sets.map(x => Object.assign({}, x));
+  const sess = editedSession();
+  if(!sess || !deleteSet(EDIT.sessionId, EDIT.exIdx, i, EDIT.sessionIndex)) return;
+  pruneEditedSession(EDIT.sessionId,EDIT.sessionIndex);
+  const s2 = editedSession();
+  /* If the row was removed, never slide the editor onto the next exercise. */
+  if(!s2 || !EDIT.exerciseRef.sets.length){ EDIT = null; closeSheet(); toast(t('hist.setDeleted')); render(); return; }
+  EDIT.draft = EDIT.exerciseRef.sets.map(x => Object.assign({}, x));
   toast(t('hist.setDeleted'));
   render(); renderSessionEditor();
 }
+function historyDeleteFresh(p){
+  if(!p || !EDIT || EDIT!==p.edit || editedSession()!==p.session ||
+     LOAD_FAILED || STORAGE_READ_FAILED || STORAGE_FAILED || STORE_CONFLICT ||
+     DRAFT_CONFLICT || DRAFT_STORAGE_FAILED || DRAFT_MAIN_PENDING) return false;
+  try{
+    const now=eraseReviewSnapshot();
+    return !!(now && now.state===p.state && now.text===p.text && JSON.stringify(EDIT.draft)===p.draft &&
+      LAST_STORED_RAW!==undefined && localStorage.getItem(STORE_KEY)===LAST_STORED_RAW &&
+      LAST_DRAFT_RAW!==undefined && localStorage.getItem(DRAFT_KEY)===LAST_DRAFT_RAW);
+  }catch(e){return false;}
+}
 function deleteWholeSession(){
-  if(!EDIT) return;
-  if(!confirm(t('hist.deleteSessionConfirm'))) return;
-  deleteSession(EDIT.sessionId);
+  const session=editedSession(), snapshot=eraseReviewSnapshot();
+  if(!session || !snapshot) return;
+  const p={edit:EDIT,session:session,state:snapshot.state,text:snapshot.text,draft:JSON.stringify(EDIT.draft)};
+  if(!historyDeleteFresh(p)){toast(t('intel.unitEditorStale'),'alert');return;}
+  HISTORY_UNIT_CONFIRM=null; HISTORY_DELETE_CONFIRM=p; renderSessionEditor();
+}
+function cancelHistoryDelete(){HISTORY_DELETE_CONFIRM=null;renderSessionEditor();}
+function confirmHistoryDelete(){
+  const p=HISTORY_DELETE_CONFIRM;
+  if(!p || !document.querySelector('#sheetHost [data-act="confirmHistoryDelete"]')) return;
+  if(!historyDeleteFresh(p)){
+    HISTORY_DELETE_CONFIRM=null;toast(t('intel.unitEditorStale'),'alert');
+    if(editedSession()) renderSessionEditor();
+    return;
+  }
+  HISTORY_DELETE_CONFIRM=null;
+  if(!deleteSession(EDIT.sessionId,EDIT.sessionIndex)){toast(t('intel.writeFailed'),'alert');renderSessionEditor();return;}
   EDIT = null; closeSheet(); toast(t('hist.sessionDeleted')); render();
 }
 function closeSessionEditor(){ EDIT = null; closeSheet(); render(); }
@@ -2006,6 +2335,41 @@ function delSession(id){ if(confirm(t('dlg.confirm'))){ deleteSession(id); rende
 /* ===================================================================== */
 /*  PROFILE                                                               */
 /* ===================================================================== */
+/* The displayed slider value is only a starting point until the person opts
+   in. The same controls are used in onboarding and settings. */
+function usualSleepControls(p, id){
+  const value = typeof p.sleepHours === 'number' && Number.isFinite(p.sleepHours) && p.sleepHours >= 3 && p.sleepHours <= 11 ? p.sleepHours : 7;
+  const enabled = p.sleepBaselineEnabled === true;
+  return '<div class="field"><label ' + (id === 'onb_slp' ? 'class="sr-only" ' : '') + 'for="' + id + '">' + esc(t('onb.sleep.t')) + '</label>' +
+    '<div class="row nowrap row-base"><span id="' + id + '_value"><span class="num num-lg">' + value +
+    '</span> <span class="hint">' + esc(t('onb.sleep.h')) + '</span></span></div>' +
+    '<input id="' + id + '" type="range" min="3" max="11" step="0.5" value="' + value +
+    '" data-in="setSleepHours" data-t1="N" aria-describedby="' + id + '_hint"' + (enabled ? '' : ' disabled') + '></div>' +
+    '<button type="button" class="tile ' + (enabled ? 'on' : '') + '" role="switch" aria-checked="' + enabled +
+    '" aria-describedby="' + id + '_value ' + id + '_hint" data-act="toggleSleepBaseline">' +
+    '<span class="box"></span><span class="t">' + esc(t('sleep.usualToggle')) + '</span></button>' +
+    '<p id="' + id + '_hint" class="hint mt-2">' + esc(t('sleep.usualHint')) + '</p>';
+}
+function toggleSleepBaseline(){
+  const p = getState().profile;
+  if(p.sleepBaselineEnabled === true){ p.sleepBaselineEnabled = false; }
+  else {
+    const slider = document.getElementById('onb_slp') || document.getElementById('pf_slp');
+    const value = slider ? +slider.value : 7;
+    p.sleepHours = Number.isFinite(value) && value >= 3 && value <= 11 ? value : 7;
+    p.sleepBaselineEnabled = true;
+    p.sleepBaselineSince = Date.now();
+  }
+  saveState(); render();
+}
+function setSleepHours(value){
+  const p = getState().profile;
+  if(p.sleepBaselineEnabled !== true || !Number.isFinite(value) || value < 3 || value > 11) return;
+  if(p.sleepHours !== value){ p.sleepHours = value; p.sleepBaselineSince = Date.now(); saveState(); }
+  const output = document.querySelector('#onb_slp_value .num, #pf_slp_value .num');
+  if(output) output.textContent = String(value);
+}
+
 function setEnvEquip(envId){
   const s = getState();
   const mapEq = envId === 'gym' ? 'gym' : envId === 'home' ? 'home' : 'minimal';
@@ -2035,7 +2399,7 @@ Screens.profile = function(){
   const valProgramme = [styleName, p.daysPerWeek + 'd', t('onb.avail.len.' + (p.sessionMinutes || 50))].join(' · ') + ' · ' +
                        [t('onb.equip.' + (p.equipment === 'minimal' ? 'min' : (p.equipment || 'gym'))).replace(/ /g, '\u00a0'), unit()].join('\u00a0·\u00a0');
   const valBody = [t('onb.shift.' + ({none:'no', night:'night', rotating:'rot'}[p.shiftType] || 'no')),
-                   p.sleepHours + ' ' + t('onb.sleep.h'),
+                   p.sleepBaselineEnabled === true ? t('rec.sleep.usual') + ': ' + p.sleepHours + ' h' : '',
                    needCount ? needCount + ' ' + t('a11y.needsTitle') : ''].filter(Boolean).join(' · ');
   const valA11y = [Math.round((p.display.textScale || 1) * 100) + '%',
                    p.display.highContrast ? t('a11y.contrast') : '',
@@ -2141,11 +2505,13 @@ Screens.profile = function(){
   h += '<div class="grid2 mt-4"><div class="field mb-0"><label for="pf_bw">' +
        esc(t('profile.bodyweight')) + ' <span class="hint">' + esc(t('c.optional')) + '</span></label>' +
        '<input id="pf_bw" type="number" inputmode="decimal" step="any" min="0" placeholder="—" value="' +
-       (p.bodyweight === null || p.bodyweight === undefined ? '' : esc(p.bodyweight)) +
+       (p.bodyweight === null || p.bodyweight === undefined ? '' : esc(weightNumber(p.bodyweight))) +
        '" data-in="setBodyweight" data-t1="v"><p class="hint mt-1">' + esc(t('profile.bodyweightHint')) + '</p></div>' +
        '<div class="field mb-0"><label>' + esc(t('onb.units.t')) + '</label><div class="chips">' +
        '<button class="chip ' + (p.unit==='kg'?'on':'') + '" data-act="setP" data-a1="unit" data-a2="kg">' + esc(t('onb.units.kg')) + '</button>' +
-       '<button class="chip ' + (p.unit==='lb'?'on':'') + '" data-act="setP" data-a1="unit" data-a2="lb">' + esc(t('onb.units.lb')) + '</button></div></div></div>';
+       '<button class="chip ' + (p.unit==='lb'?'on':'') + '" data-act="setP" data-a1="unit" data-a2="lb">' + esc(t('onb.units.lb')) + '</button></div>' +
+       '<p class="hint mt-1">' + esc(t('unit.changeHint')) + '</p>' +
+       ((s.sessions.length || (s.bodyweights || []).length) ? '<p class="hint">' + esc(t('unit.historyWarning')) + '</p>' : '') + '</div></div>';
   h += '</div>';
 
   /* Unified Environment & Equipment */
@@ -2222,15 +2588,11 @@ Screens.profile = function(){
   h += '<div class="field"><label>' + esc(t('onb.shift.t')) + '</label><div class="chips">' +
        [['none','no'],['night','night'],['rotating','rot']].map(x =>
        '<button class="chip sm ' + (p.shiftType===x[0]?'on':'') + '" data-act="setP" data-a1="shiftType" data-a2="' + x[0] + '">' + esc(t('onb.shift.'+x[1])) + '</button>').join('') + '</div></div>';
-  h += '<div class="field"><label for="pf_slp">' + esc(t('onb.sleep.t')) + '</label>' +
-       '<div class="row nowrap row-base">' +
-       '<span class="num num-lg">' + p.sleepHours + '</span>' +
-       '<span class="hint">' + esc(t('onb.sleep.h')) + '</span></div>' +
-       '<input id="pf_slp" type="range" min="3" max="11" step="0.5" value="' + p.sleepHours +
-       '" data-in="setP" data-a1="sleepHours" data-t2="N"></div>';
+  h += usualSleepControls(p, 'pf_slp');
   h += '<div class="field mb-0"><label for="pf_wake">' + esc(t('onb.sleep.wake')) + '</label>' +
-       '<input id="pf_wake" type="time" value="' + String(p.usualWake).padStart(2,'0') +
-       ':00" data-in="setP" data-a1="usualWake" data-t2="hour"></div>';
+       '<input id="pf_wake" type="time" value="' + wakeTime(p.usualWake) +
+       '" data-in="setUsualWake" data-t1="hour" required>' +
+       '<p class="hint mt-2">' + esc(t('sleep.wakeHint')) + '</p></div>';
   h += '<div class="row mt-3">' +
        '<button class="btn quiet sm" data-act="openSheet" data-a1="shift">' + esc(t('home.logshift')) + '</button>' +
        '<button class="btn quiet sm" data-act="openSheet" data-a1="sleep">' + esc(t('home.logsleep')) + '</button>' +
@@ -2251,6 +2613,9 @@ Screens.profile = function(){
   h += '<div class="mt-3"><button class="btn quiet sm" data-act="rebuildPlan">' +
        esc(t('profile.rebuild')) + '</button></div></div>';
 
+  h += '<div class="panel"><div class="panel-hd"><h3 class="sub">' + esc(t('intel.context')) + '</h3></div>' +
+       '<p class="hint">' + esc(t('intel.contextHint')) + '</p><button type="button" class="btn quiet sm" data-act="openIntelContext">' +
+       esc(t('intel.context')) + '</button></div>';
   h += groupClose;
 
   /* Display & Accessibility */
@@ -2458,7 +2823,12 @@ function setBtnBusy(btn, on){
 function importBlock(){
   if(LOAD_FAILED || RAW_DRAFT !== null) return 'unreadable';
   if(ACTIVE) return 'active';
-  if(STORAGE_FAILED || STORE_CONFLICT || DRAFT_CONFLICT) return 'unsaved';
+  if(STORAGE_READ_FAILED || STORAGE_FAILED || STORE_CONFLICT || DRAFT_CONFLICT || DRAFT_STORAGE_FAILED || DRAFT_MAIN_PENDING)
+    return 'unsaved';
+  try{
+    if(LAST_STORED_RAW===undefined || localStorage.getItem(STORE_KEY)!==LAST_STORED_RAW ||
+       LAST_DRAFT_RAW!==null || localStorage.getItem(DRAFT_KEY)!==LAST_DRAFT_RAW) return 'unsaved';
+  }catch(e){return 'unsaved';}
   return '';
 }
 function importErrorMessage(error){
@@ -2467,33 +2837,167 @@ function importErrorMessage(error){
     unreadable:'data.importUnreadable',unsaved:'data.importUnsaved',write:'data.importWrite'})[code] || 'data.importInvalid';
   toast(t(key), 'alert');
 }
+let IMPORT_PENDING=null, IMPORT_REQUEST=0;
+function reviewImport(candidate,filename){
+  const blocked=importBlock(); if(blocked) throw dataError(blocked);
+  const state=getState();
+  IMPORT_PENDING={candidate: candidate, state:state, text:JSON.stringify(state),
+    stored:LAST_STORED_RAW, draft:LAST_DRAFT_RAW};
+  /* A native confirm can freeze this tab's view of localStorage while another
+     tab saves. This in-page review yields to storage events before the final
+     click; all source and draft checks are repeated at that click. */
+  sheet(t('you.import'),'<p id="import-confirm-copy" class="body-sm">'+esc(t('data.importConfirm'))+'</p>'+
+    '<p class="hint" dir="auto">'+esc(t('data.importSelected',{name:String(filename || '—').slice(0,160)}))+'</p>'+
+    '<div class="row mt-3"><button type="button" class="btn quiet" data-act="closeSheet" data-import-cancel>'+esc(t('btn.cancel'))+'</button>'+
+    '<button type="button" class="btn danger" data-act="confirmImport">'+esc(t('you.import'))+'</button></div>');
+  const panel=document.querySelector('#sheetHost [role="dialog"]'), cancel=panel && panel.querySelector('[data-import-cancel]');
+  if(panel) panel.setAttribute('aria-describedby','import-confirm-copy');
+  if(cancel) cancel.focus();
+}
+function confirmImport(){
+  const p=IMPORT_PENDING; if(!p || !document.querySelector('#sheetHost [data-act="confirmImport"]')) return;
+  let unchanged=false;
+  try{ unchanged=!importBlock() && getState()===p.state && JSON.stringify(p.state)===p.text &&
+    LAST_STORED_RAW===p.stored && LAST_DRAFT_RAW===p.draft; }catch(e){}
+  if(!unchanged){ closeSheet(); toast(t('data.importChanged'),'alert'); return; }
+  try{
+    commitImport(p.candidate);
+    closeSheet(); savedToast('you.saved'); go('home');
+  }catch(e){ closeSheet(); importErrorMessage(e); }
+}
 function doImport(btn){
   const blocked = importBlock();
   if(blocked){ importErrorMessage({code:blocked}); return; }
-  const i = document.createElement('input');
+  const request=++IMPORT_REQUEST, i = document.createElement('input');
+  setBtnBusy(btn,false);
   i.type = 'file'; i.accept = 'application/json,.json';
   i.onchange = () => {
-    const f = i.files[0]; if(!f) return;
+    const f = i.files[0]; if(!f || request!==IMPORT_REQUEST) return;
     setBtnBusy(btn, true);
     const r = new FileReader();
     r.onload = () => {
+      if(request!==IMPORT_REQUEST) return;
       setBtnBusy(btn, false);
-      try{
-        const candidate = prepareImport(r.result);
-        const blocked = importBlock(); if(blocked) throw dataError(blocked);
-        if(!confirm(t('data.importConfirm'))) return;
-        commitImport(candidate);
-        savedToast('you.saved'); go('home');
-      }catch(e){ importErrorMessage(e); }
+      if(btn && !btn.isConnected){toast(t('data.importChanged'),'alert');return;}
+      try{ reviewImport(prepareImport(r.result),f.name); }
+      catch(e){ importErrorMessage(e); }
     };
-    r.onerror = () => { setBtnBusy(btn, false); importErrorMessage({code:'invalid'}); };
-    try{ r.readAsText(f); }catch(e){ setBtnBusy(btn, false); importErrorMessage({code:'invalid'}); }
+    r.onerror = () => { if(request===IMPORT_REQUEST){setBtnBusy(btn, false);importErrorMessage({code:'invalid'});} };
+    try{ r.readAsText(f); }catch(e){ if(request===IMPORT_REQUEST){setBtnBusy(btn, false);importErrorMessage({code:'invalid'});} }
   };
   i.click();
 }
+let ERASE_PENDING=null;
+/* Capture the exact relevant local records and unsaved in-memory work that the
+   person is being asked to delete. Storage events can run between the two
+   in-page steps; any changed source invalidates that consent. */
+function eraseReviewSnapshot(){
+  try{
+    const keys=[STORE_KEY,DRAFT_KEY,IDB_ERASE_KEY,DRAFT_ERASE_KEY,IDB_UNCHECKED_KEY,ERASE_NOTICE_KEY,CRASH_KEY,'ancestor.lang'];
+    for(let i=0;i<localStorage.length;i++){
+      const key=localStorage.key(i);
+      if(key && key.indexOf(STORE_KEY+'.damaged.')===0) keys.push(key);
+    }
+    const stored=[...new Set(keys)].sort().map(key=>[key,localStorage.getItem(key)]);
+    const state=getState();
+    return {state:state, text:JSON.stringify({state:state,active:ACTIVE,raw:RAW_RECORD,draft:RAW_DRAFT,stored:stored,
+      flags:[LOAD_FAILED,STORAGE_READ_FAILED,STORAGE_FAILED,STORE_CONFLICT,DRAFT_CONFLICT,DRAFT_STORAGE_FAILED,
+        DRAFT_MAIN_PENDING,MIRROR_UNCHECKED,LAST_STORED_RAW,LAST_DRAFT_RAW]})};
+  }catch(e){return null;}
+}
+function eraseReviewFresh(p){
+  const current=eraseReviewSnapshot();
+  return !!(p && current && current.state===p.state && current.text===p.text);
+}
+/* Inline reviews preserve the existing sheet and its unsaved fields. Unlike a
+   native confirm, they let storage events run before the final click. */
+let ACTION_REVIEW=null;
+function actionInputSnapshot(root){
+  return JSON.stringify(Array.from(root.querySelectorAll('input,select,textarea')).map(el=>
+    [el.id,el.value,!!el.checked,!!el.disabled]));
+}
+function actionReviewFresh(p){
+  if(!p || !p.root.isConnected || !p.widget.isConnected) return false;
+  try{
+    if(!eraseReviewFresh(p.snapshot) || actionInputSnapshot(p.root)!==p.inputs) return false;
+    /* Discard can intentionally close this tab's unsaved workout during an
+       existing conflict. Its snapshot still includes the actual disk bytes;
+       clearDraft itself never removes another tab's protected draft. */
+    if(p.localDiscard) return true;
+    if(LOAD_FAILED || STORAGE_READ_FAILED || STORE_CONFLICT || DRAFT_CONFLICT || DRAFT_MAIN_PENDING ||
+       (!p.allowFailedWrites && (STORAGE_FAILED || DRAFT_STORAGE_FAILED))) return false;
+    return LAST_STORED_RAW!==undefined && localStorage.getItem(STORE_KEY)===LAST_STORED_RAW &&
+      LAST_DRAFT_RAW!==undefined && localStorage.getItem(DRAFT_KEY)===LAST_DRAFT_RAW;
+  }catch(e){return false;}
+}
+function cancelActionReview(){
+  const p=ACTION_REVIEW; ACTION_REVIEW=null;
+  if(!p) return;
+  if(p.widget.isConnected) p.widget.remove();
+  if(p.screen) closeSheet();
+  else if(p.opener && p.opener.isConnected) p.opener.focus();
+}
+function requestActionReview(message,apply,opener,reviewMode){
+  cancelActionReview();
+  const root=document.querySelector('#sheetHost [role="dialog"]'), snapshot=eraseReviewSnapshot();
+  if(!root || !snapshot || typeof apply!=='function'){toast(t('data.actionChanged'),'alert');return;}
+  const widget=document.createElement('div');
+  widget.className='panel inset mt-2'; widget.setAttribute('data-action-review',''); widget.setAttribute('role','group');
+  widget.setAttribute('aria-labelledby','action-review-text');
+  widget.innerHTML='<p id="action-review-text" class="uncertain" role="status">'+esc(message)+'</p><div class="row">'+
+    '<button type="button" class="btn quiet" data-act="cancelActionReview" data-action-cancel aria-describedby="action-review-text">'+esc(t('btn.cancel'))+'</button>'+
+    '<button type="button" class="btn danger" data-act="confirmActionReview" aria-describedby="action-review-text">'+esc(t('btn.confirm'))+'</button></div>';
+  const trigger=opener && root.contains(opener) ? opener : (root.contains(document.activeElement) ? document.activeElement : null);
+  const anchor=trigger && (trigger.closest('.factor') || trigger), slot=root.querySelector('[data-action-review-slot]');
+  if(slot) slot.appendChild(widget);
+  else if(anchor && anchor!==root && anchor.parentNode) anchor.insertAdjacentElement('afterend',widget); else root.appendChild(widget);
+  const p={root:root,widget:widget,opener:trigger,snapshot:snapshot,inputs:actionInputSnapshot(root),apply:apply,
+    allowFailedWrites:reviewMode==='finish',localDiscard:reviewMode==='discard'};
+  ACTION_REVIEW=p;
+  if(!actionReviewFresh(p)){cancelActionReview();toast(t('data.actionChanged'),'alert');return;}
+  const cancel=widget.querySelector('[data-action-cancel]'); if(cancel) cancel.focus();
+}
+/* The same review can be opened from a screen without replacing any form. */
+function requestScreenReview(message,apply,reviewMode){
+  sheet(t('dlg.confirm'),'<div data-action-review-slot></div>');
+  requestActionReview(message,apply,null,reviewMode);
+  if(ACTION_REVIEW) ACTION_REVIEW.screen=true; else closeSheet();
+}
+function confirmActionReview(){
+  const p=ACTION_REVIEW;
+  if(!p || !p.widget.querySelector('[data-act="confirmActionReview"]')) return;
+  if(!actionReviewFresh(p)){cancelActionReview();toast(t('data.actionChanged'),'alert');return;}
+  const apply=p.apply;cancelActionReview();apply();
+}
+function renderEraseReview(){
+  const p=ERASE_PENDING; if(!p) return;
+  sheet(t('you.erase'),'<p id="erase-confirm-copy" class="body-sm">'+esc(t('you.erase.warn'))+'</p>'+
+    (p.step===2 ? '<p class="uncertain">'+esc(t('dlg.confirm'))+'</p>' : '')+
+    '<div class="row mt-3"><button type="button" class="btn quiet" data-act="closeSheet" data-erase-cancel>'+esc(t('btn.cancel'))+'</button>'+
+    '<button type="button" class="btn danger" data-act="'+(p.step===1?'advanceErase':'confirmErase')+'">'+
+    esc(t(p.step===1?'btn.next':'btn.delete'))+'</button></div>');
+  const panel=document.querySelector('#sheetHost [role="dialog"]'), cancel=panel && panel.querySelector('[data-erase-cancel]');
+  if(panel) panel.setAttribute('aria-describedby','erase-confirm-copy');
+  if(cancel) cancel.focus();
+}
 function doErase(){
-  if(!confirm(t('you.erase.warn'))) return;
-  if(!confirm(t('dlg.confirm'))) return;
+  const snapshot=eraseReviewSnapshot();
+  if(!snapshot){toast(t('data.eraseFailed'),'alert');return;}
+  ERASE_PENDING={state:snapshot.state,text:snapshot.text,step:1}; renderEraseReview();
+}
+function advanceErase(){
+  const p=ERASE_PENDING;
+  if(!p || p.step!==1 || !document.querySelector('#sheetHost [data-act="advanceErase"]')) return;
+  if(!eraseReviewFresh(p)){closeSheet();toast(t('data.eraseChanged'),'alert');return;}
+  p.step=2;renderEraseReview();
+}
+function confirmErase(){
+  const p=ERASE_PENDING;
+  if(!p || p.step!==2 || !document.querySelector('#sheetHost [data-act="confirmErase"]')) return;
+  if(!eraseReviewFresh(p)){closeSheet();toast(t('data.eraseChanged'),'alert');return;}
+  closeSheet(); performErase();
+}
+function performErase(){
   let mirror = null, localDone = false, localOK = true, reported = false;
   function report(){
     if(reported || !localDone || mirror === null) return;
@@ -2586,13 +3090,18 @@ function trapModalTab(e, root){
   }
 }
 function sheetKeyHandler(e){
-  if(e.key === 'Escape'){ e.preventDefault(); e.stopPropagation(); closeSheet(); return; }
+  if(e.key === 'Escape'){
+    e.preventDefault(); e.stopPropagation();
+    if(ACTION_REVIEW && this.contains(ACTION_REVIEW.widget)) cancelActionReview(); else closeSheet();
+    return;
+  }
   trapModalTab(e, this);
 }
 
 /* A dialog must be reachable and escapable without a pointer. */
 function sheet(title, bodyHtml){
   const host = $('#sheetHost');
+  ACTION_REVIEW=null;
   if(!host.contains(document.activeElement) || !LAST_FOCUS || !LAST_FOCUS.isConnected){
     LAST_FOCUS = document.activeElement;
   }
@@ -2618,11 +3127,14 @@ function sheet(title, bodyHtml){
        or arrow is enough to choose. Other sheets keep the panel as the target:
        focusing a text field there would open a keyboard unasked. */
     const firstPick = panel.querySelector('.pick.on') || panel.querySelector('.pick');
-    setTimeout(() => (firstPick || panel).focus(), 0);
+    /* Focus in the opening event, not on a later timer: Escape and reverse Tab
+       must already reach the dialog immediately after it becomes visible. */
+    (firstPick || panel).focus();
   }
 }
 
 function closeSheet(){
+  HISTORY_UNIT_CONFIRM=null; HISTORY_DELETE_CONFIRM=null; WEIGHT_UNIT_CONFIRM=null; IMPORT_PENDING=null; ERASE_PENDING=null; ACTION_REVIEW=null; IMPORT_REQUEST++;
   const host = $('#sheetHost');
   if(!host) return;
   const restInfo = !!host.querySelector('[data-rest-info]');
@@ -2639,34 +3151,37 @@ function closeSheet(){
 
 function openSheet(kind){
   if(kind === 'sleep'){
-    QUALITY = 3;
+    QUALITY = null;
     return sheet(t('sleep.title'),
     '<div class="field"><label for="sl_s">' + esc(t('sleep.start')) + '</label>' +
-    '<input type="datetime-local" id="sl_s" value="' + toLocalInput(Date.now()-8*3600000) + '"></div>' +
+    '<input type="datetime-local" id="sl_s" required></div>' +
     '<div class="field"><label for="sl_e">' + esc(t('sleep.end')) + '</label>' +
-    '<input type="datetime-local" id="sl_e" value="' + toLocalInput(Date.now()) + '"></div>' +
-    '<div class="field"><label>' + esc(t('sleep.quality')) + '</label><div class="chips" id="sl_q" role="group" aria-label="' + esc(t('sleep.quality')) + '">' +
-    [1,2,3,4,5].map(q => '<button class="chip sm ' + (q===3?'on':'') + '" data-act="pickQuality" data-a1="' + q + '" data-t1="l">' + esc(t('sleep.q'+q)) + '</button>').join('') + '</div></div>' +
+    '<input type="datetime-local" id="sl_e" required></div>' +
+    '<div class="field"><p class="mb-2">' + esc(t('sleep.quality')) + '</p><div class="chips" id="sl_q" role="group" aria-label="' + esc(t('sleep.quality')) + '">' +
+    [1,2,3,4,5].map(q => '<button class="chip sm" type="button" aria-pressed="false" data-act="pickQuality" data-a1="' + q + '" data-t1="l">' + esc(t('sleep.q'+q)) + '</button>').join('') + '</div>' +
+    '<p class="hint mt-2">' + esc(t('sleep.qualityHelp')) + '</p></div>' +
     '<p class="hint mb-4">' + esc(t('sleep.note')) + '</p>' +
     '<button class="btn block" data-act="saveSleep">' + esc(t('btn.save')) + '</button>');
   }
 
   if(kind === 'shift') return sheet(t('shift.title'),
     '<div class="field"><label for="sf_s">' + esc(t('shift.start')) + '</label>' +
-    '<input type="datetime-local" id="sf_s" value="' + toLocalInput(Date.now()-10*3600000) + '"></div>' +
+    '<input type="datetime-local" id="sf_s" required></div>' +
     '<div class="field"><label for="sf_e">' + esc(t('shift.end')) + '</label>' +
-    '<input type="datetime-local" id="sf_e" value="' + toLocalInput(Date.now()) + '"></div>' +
+    '<input type="datetime-local" id="sf_e" required></div>' +
     '<p class="hint mb-4">' + esc(t('onb.shift.note')) + '</p>' +
     '<button class="btn block" data-act="saveShift">' + esc(t('btn.save')) + '</button>');
 
   if(kind === 'feel'){
-    FEEL = { soreness:0, joint:0, fatigue:0, illness:0 };
+    /* Fatigue starts unanswered: a preselected zero was not an explicit
+       report and must not become a prospective response observation. */
+    FEEL = { soreness:0, joint:0, fatigue:null, illness:0 };
     return sheet(t('feel.title'),
     [['soreness','feel.soreness'],['joint','feel.joint'],['fatigue','feel.fatigue'],['illness','feel.illness']]
       .map(([k,lbl]) => '<div class="field"><label>' + esc(t(lbl)) + '</label><div class="chips" id="fl_' + k + '" role="group" aria-label="' + esc(t(lbl)) + '">' +
-        [0,1,2,3].map(v => '<button class="chip sm ' + (v===0?'on':'') + '" data-act="pickFeel" data-a1="' + k + '" data-a2="' + v + '" data-t2="l">' +
+        [0,1,2,3].map(v => '<button class="chip sm ' + (v===FEEL[k]?'on':'') + '" data-act="pickFeel" data-a1="' + k + '" data-a2="' + v + '" data-t2="l">' +
           (v===0?esc(t('feel.none')):esc(t('feel.'+['mild','moderate','high'][v-1]))) + '</button>').join('') +
-        '</div></div>').join('') +
+        '</div>' + (k==='fatigue' ? '<p class="hint">' + esc(t('intel.responseFatigueHint')) + '</p>' : '') + '</div>').join('') +
     '<div class="banner warn mb-4"><span class="ic">i</span><span>' +
     esc(t('feel.stop')) + '</span></div>' +
     '<button class="btn block" data-act="saveFeel">' + esc(t('btn.save')) + '</button>');
@@ -2674,62 +3189,142 @@ function openSheet(kind){
 
   if(kind === 'bw'){
     const s = getState(), u = unit();
-    const cur = (s.profile && s.profile.bodyweight) || '';
-    const recent = (s.bodyweights || []).slice().sort((a,b)=>b.date-a.date).slice(0, 6);
-    return sheet(t('bw.log'),
+    const cur = s.profile && s.profile.bodyweight ? weightNumber(s.profile.bodyweight) : '';
+    const records = (Array.isArray(s.bodyweights) ? s.bodyweights : []).map((record,index)=>({record,index}))
+      .filter(x=>x.record && typeof x.record.w==='number' && Number.isFinite(x.record.w))
+      .sort((a,b)=>(Number.isFinite(b.record.date) ? b.record.date : 0)-(Number.isFinite(a.record.date) ? a.record.date : 0));
+    const weightRow=({record:b,index})=>{
+      const review=!bodyweightUnitMatches(b,u,true) || b.unit==null;
+      const label=(b.unitUncertain==null || b.unitUncertain===false) && ['kg','lb'].includes(b.unit) ?
+        b.unit : t('intel.weightUnitUnknown');
+      const checksum=intelligenceResponseChecksum([b,index,u]), pending=WEIGHT_UNIT_CONFIRM;
+      let h='<div class="factor"><span class="dot"></span><span class="txt"><b>'+weightNumber(b.w)+' '+esc(label)+
+        '</b> · '+esc(typeof b.date==='number' && Number.isFinite(b.date) && b.date>0 ? dateLabel(b.date) : '—')+'</span>'+
+        '<button type="button" class="btn danger sm" data-act="removeBodyweightRow" data-a1="'+index+'" data-t1="n">'+
+        esc(t('hist.delSet'))+'</button></div>';
+      if(pending && pending.record===b && pending.index===index){
+        h+='<p class="uncertain" data-unit-confirm tabindex="-1">'+esc(t('intel.weightConfirmDialog',{
+          value:weightNumber(b.w),from:pending.chosen,to:pending.current}))+'</p><div class="row">'+
+          '<button type="button" class="btn sm" data-act="confirmBodyweightUnit">'+esc(t('btn.confirm'))+'</button>'+
+          '<button type="button" class="btn quiet sm" data-act="cancelBodyweightUnit">'+esc(t('btn.cancel'))+'</button></div>';
+      }else if(review){
+        h+='<div class="row">'+['kg','lb'].map(x=>'<button type="button" class="btn quiet sm" data-act="resolveBodyweightUnit" data-a1="'+
+          index+'" data-t1="n" data-a2="'+x+'" data-a3="'+esc(checksum)+'">'+esc(t('intel.unitConfirmChoice',{unit:x}))+'</button>').join('')+'</div>';
+      }
+      return h;
+    };
+    const recent=records.slice(0,6), older=records.slice(6);
+    sheet(t('bw.log'),
       '<div class="grid2"><div class="field"><label for="bw_v">' + esc(t('profile.bodyweight')) + ' (' + esc(u) + ')</label>' +
       '<input type="number" inputmode="decimal" step="0.1" min="20" max="400" id="bw_v" value="' + esc(cur) + '" placeholder="—"></div>' +
       '<div class="field"><label for="bw_d">' + esc(t('progress.date')) + '</label>' +
-      '<input type="date" id="bw_d" value="' + dateKey(Date.now()) + '"></div></div>' +
+      '<input type="date" id="bw_d" max="' + dateKey(Date.now()) + '" value="' + dateKey(Date.now()) + '"></div></div>' +
       '<p class="hint mb-3">' + esc(t('profile.bodyweightHint')) + '</p>' +
       '<button class="btn block" data-act="saveBodyweightSheet">' + esc(t('btn.save')) + '</button>' +
-      (recent.length ? '<div class="mt-4">' + recent.map(b =>
-        '<div class="factor"><span class="dot"></span><span class="txt"><b>' + b.w + ' ' + esc(u) +
-        '</b> · ' + esc(dateLabel(b.date)) + '</span>' +
-        '<button type="button" class="btn danger sm" data-act="removeBodyweightRow" data-a1="' + b.id + '">' +
-        esc(t('hist.delSet')) + '</button></div>').join('') + '</div>' : ''));
+      (recent.length ? '<div class="mt-4">' +
+        (records.some(x=>!bodyweightUnitMatches(x.record,u,true) || x.record.unit==null) ?
+          '<p class="hint">'+esc(t('intel.weightResolveHelp'))+'</p>' : '')+recent.map(weightRow).join('') +
+        (older.length ? '<details'+(WEIGHT_UNIT_CONFIRM && older.some(x=>x.index===WEIGHT_UNIT_CONFIRM.index) ? ' open' : '')+
+          '><summary>'+esc(t('intel.weightEarlier',{n:older.length}))+'</summary>'+older.map(weightRow).join('')+'</details>' : '')+
+        '</div>' : ''));
+    const focus=document.querySelector('#sheetHost [data-unit-confirm]'); if(focus) focus.focus();
+    return;
   }
 }
 
 function saveBodyweightSheet(){
   const v = parseFloat((document.getElementById('bw_v') || {}).value);
-  const dStr = (document.getElementById('bw_d') || {}).value;
-  if(!isFinite(v) || v <= 0){ toast(t('err.generic'), 'alert'); return; }
-  const ts = dStr ? new Date(dStr + 'T12:00:00').getTime() : Date.now();
-  addBodyweight(v, isFinite(ts) ? ts : Date.now());
+  const dStr = (document.getElementById('bw_d') || {}).value, now = Date.now(), today = dateKey(now);
+  const noon = dStr && fromLocalInput(dStr + 'T12:00');
+  if(!isFinite(v) || v <= 0 || !dStr || dStr>today || !Number.isFinite(noon) || dateKey(noon)!==dStr){
+    toast(t('err.generic'), 'alert'); return;
+  }
+  /* A past date has no known time; noon is its existing day-only convention.
+     An entry made today is known now, not at a future synthetic noon. */
+  const ts = dStr===today ? now : noon;
+  addBodyweight(v, ts);
   closeSheet(); savedToast('you.saved'); render();
 }
-function removeBodyweightRow(id){
-  deleteBodyweight(id);
+function removeBodyweightRow(index){
+  WEIGHT_UNIT_CONFIRM=null;
+  if(!deleteBodyweightAt(index)) return;
   render(); openSheet('bw');
 }
+/* A unit review must not discard the separate weigh-in form's pending input. */
+function weightEditorClean(){
+  const v=document.getElementById('bw_v'), d=document.getElementById('bw_d');
+  return !!(v && d && v.value===v.defaultValue && d.value===d.defaultValue);
+}
+function weightUnitFresh(p){
+  return !!(p && p.record && getState()===p.state && p.state.bodyweights===p.rows && p.rows[p.index]===p.record &&
+    ['kg','lb'].includes(p.current) && p.state.profile.unit===p.current && typeof p.record.w==='number' &&
+    Number.isFinite(p.record.w) && p.record.w>0 && weightEditorClean() &&
+    intelligenceResponseChecksum([p.record,p.index,p.current])===p.expected && !intelTimeProtected());
+}
+function resolveBodyweightUnit(index,chosen,expected){
+  if(!Number.isInteger(index) || !['kg','lb'].includes(chosen)) return;
+  const s=getState(), rows=s.bodyweights, p={state:s,rows:rows,index:index,
+    record:Array.isArray(rows) ? rows[index] : null,current:s.profile && s.profile.unit,chosen:chosen,expected:expected};
+  if(!weightUnitFresh(p)){toast(t(weightEditorClean() ? 'intel.unitEditorStale' : 'intel.weightUnsaved'),'alert');return;}
+  WEIGHT_UNIT_CONFIRM=p; openSheet('bw');
+}
+function cancelBodyweightUnit(){
+  const v=document.getElementById('bw_v'), d=document.getElementById('bw_d'), oldV=v && v.value, oldD=d && d.value;
+  WEIGHT_UNIT_CONFIRM=null; openSheet('bw');
+  if(v && d){document.getElementById('bw_v').value=oldV;document.getElementById('bw_d').value=oldD;}
+}
+function confirmBodyweightUnit(){
+  const p=WEIGHT_UNIT_CONFIRM;
+  if(!weightUnitFresh(p)){toast(t(weightEditorClean() ? 'intel.unitEditorStale' : 'intel.weightUnsaved'),'alert');return;}
+  const b=p.record, oldWeight=b.w, hadUnit=Object.prototype.hasOwnProperty.call(b,'unit'), oldUnit=b.unit,
+    hadFlag=Object.prototype.hasOwnProperty.call(b,'unitUncertain'), oldFlag=b.unitUncertain;
+  if(p.chosen!==p.current) b.w=convertWeight(b.w,p.chosen,p.current);
+  b.unit=p.current; delete b.unitUncertain;
+  if(!saveState()){
+    b.w=oldWeight;
+    if(hadUnit) b.unit=oldUnit; else delete b.unit;
+    if(hadFlag) b.unitUncertain=oldFlag; else delete b.unitUncertain;
+    toast(t('intel.writeFailed'),'alert'); return;
+  }
+  WEIGHT_UNIT_CONFIRM=null; savedToast('intel.saved'); render(); openSheet('bw');
+}
 
-let QUALITY = 3;
+let QUALITY = null;
 function pickQuality(q){
-  QUALITY = q;
-  $$('#sl_q .chip').forEach((c,i) => { const on = i+1 === q; c.classList.toggle('on', on); c.setAttribute('aria-pressed', String(on)); });
+  if(!Number.isInteger(q) || q < 1 || q > 5) return;
+  QUALITY = QUALITY === q ? null : q;
+  $$('#sl_q .chip').forEach((c,i) => { const on = i+1 === QUALITY; c.classList.toggle('on', on); c.setAttribute('aria-pressed', String(on)); });
 }
 function saveSleep(){
   const a = ($('#sl_s')||{}).value, b = ($('#sl_e')||{}).value;
-  if(!a || !b){ toast(t('err.generic'),'alert'); return; }
-  addSleep({ start:a, end:b, quality:QUALITY });
+  const start = fromLocalInput(a), end = fromLocalInput(b);
+  if(!Number.isFinite(start) || !Number.isFinite(end) || end <= start || end > Date.now()){
+    toast(t('sleep.invalid'),'alert'); return;
+  }
+  const rec = {start:a, end:b};
+  if(QUALITY !== null){ rec.quality = QUALITY; rec.qualityChosen = true; }
+  addSleep(rec);
   closeSheet(); savedToast('sleep.saved'); render();
 }
 function saveShift(){
   const a = ($('#sf_s')||{}).value, b = ($('#sf_e')||{}).value;
-  if(!a || !b){ toast(t('err.generic'),'alert'); return; }
+  const start = fromLocalInput(a), end = fromLocalInput(b);
+  if(!Number.isFinite(start) || !Number.isFinite(end) || end <= start){ toast(t('shift.invalid'),'alert'); return; }
   addShift({ start:a, end:b });
   closeSheet(); savedToast('shift.saved'); render();
 }
-let FEEL = { soreness:0, joint:0, fatigue:0, illness:0 };
+let FEEL = { soreness:0, joint:0, fatigue:null, illness:0 };
 function pickFeel(k,v){
+  if(!['soreness','joint','fatigue','illness'].includes(k) || !Number.isInteger(v) || v < 0 || v > 3) return;
   FEEL[k] = v;
   $$('#fl_'+k+' .chip').forEach((c,i) => { const on = i === v; c.classList.toggle('on', on); c.setAttribute('aria-pressed', String(on)); });
 }
 function saveFeel(){
-  addFeeling(Object.assign({}, FEEL));
+  const rec = Object.assign({}, FEEL);
+  if(Number.isInteger(rec.fatigue)) rec.fatigueChosen = true;
+  addFeeling(rec);
   closeSheet(); savedToast('feel.saved');
-  FEEL = { soreness:0, joint:0, fatigue:0, illness:0 };
+  FEEL = { soreness:0, joint:0, fatigue:null, illness:0 };
   render();
 }
 
@@ -2980,11 +3575,11 @@ Screens.onb = function(){
       '</div>';
     if(p.shiftType !== 'none'){
       b += '<div class="panel mt-4"><p class="eyebrow mb-3">' +
-        esc(t('onb.shift.times')) + '</p><div class="grid2">' +
+        esc(t('shift.actualTitle')) + '</p><p class="hint mb-3">' + esc(t('shift.actualHint')) + '</p><div class="grid2">' +
         '<div class="field"><label for="sh_s">' + esc(t('shift.start')) + '</label>' +
-        '<input type="time" id="sh_s" value="19:00" data-in="syncShiftPreview"></div>' +
+        '<input type="datetime-local" id="sh_s" data-in="syncShiftPreview"></div>' +
         '<div class="field"><label for="sh_e">' + esc(t('shift.end')) + '</label>' +
-        '<input type="time" id="sh_e" value="07:00" data-in="syncShiftPreview"></div></div>' +
+        '<input type="datetime-local" id="sh_e" data-in="syncShiftPreview"></div></div>' +
         '<p id="sh_prev" class="hint" style="color:var(--burnt-text)"></p>' +
         '<button class="btn quiet sm" data-act="addShiftFromOnb">' + esc(t('onb.shift.add')) + '</button>';
       b += '<div class="mt-3">' + (s.shifts||[]).slice(-4).map(sh =>
@@ -3000,17 +3595,11 @@ Screens.onb = function(){
   if(step === 'sleep'){
     b = head + '<h1 class="display pre mb-4">' +
       esc(t('onb.sleep.t')) + '</h1>' +
-      '<div class="panel"><div class="row nowrap row-base mb-2">' +
-      '<span class="num num-xl" id="sl_v">' + p.sleepHours + '</span>' +
-      '<span class="hint">' + esc(t('onb.sleep.h')) + '</span></div>' +
-      '<input aria-label="' + esc(t('onb.sleep.t')) + '" type="range" min="3" max="11" step="0.5" value="' + p.sleepHours +
-      '" data-in="setSleepHours"></div>' +
-      '<div class="panel"><p class="eyebrow mb-2">' + esc(t('onb.sleep.var')) +
-      '</p><div class="chips">' + [1,2,3].map(v => '<button class="chip ' + (p.sleepVariability===v?'on':'') + '" data-act="setP" data-a1="sleepVariability" data-a2="' + v + '" data-t2="l">' + esc(t('onb.sleep.var.'+v)) + '</button>').join('') +
-      '</div></div>' +
+      '<div class="panel">' + usualSleepControls(p, 'onb_slp') + '</div>' +
       '<div class="panel"><div class="field m-0"><label for="onb_wake">' + esc(t('onb.sleep.wake')) + '</label>' +
-      '<input id="onb_wake" type="time" value="' + String(p.usualWake).padStart(2,'0') +
-      ':00" data-in="setP" data-a1="usualWake" data-t2="hour"></div></div>' +
+      '<input id="onb_wake" type="time" value="' + wakeTime(p.usualWake) +
+      '" data-in="setUsualWake" data-t1="hour" required>' +
+      '<p class="hint mt-2">' + esc(t('sleep.wakeHint')) + '</p></div></div>' +
       '<div class="onb-actions">' +
       '<button class="btn quiet" data-act="onbBack">' + esc(t('btn.back')) + '</button>' +
       '<button class="btn grow"  data-act="onbNext">' + esc(t('btn.next')) + '</button></div>';
@@ -3030,7 +3619,8 @@ Screens.onb = function(){
       '<button class="chip ' + (p.unit==='kg'?'on':'') + '" data-act="setP" data-a1="unit" data-a2="kg">' +
       esc(t('onb.units.kg')) + '</button>' +
       '<button class="chip ' + (p.unit==='lb'?'on':'') + '" data-act="setP" data-a1="unit" data-a2="lb">' +
-      esc(t('onb.units.lb')) + '</button></div></div>' +
+      esc(t('onb.units.lb')) + '</button></div><p class="hint mt-1">' + esc(t('unit.changeHint')) + '</p>' +
+      ((s.sessions.length || (s.bodyweights || []).length) ? '<p class="hint">' + esc(t('unit.historyWarning')) + '</p>' : '') + '</div>' +
       '<div class="onb-actions">' +
       '<button class="btn quiet" data-act="onbBack">' + esc(t('btn.back')) + '</button>' +
       '<button class="btn grow"  data-act="onbNext">' + esc(t('btn.next')) + '</button></div>';
@@ -3082,7 +3672,7 @@ Screens.onb = function(){
         '</h2><span class="hint">' + s2.exercises.length + ' ' + esc(t('progress.exercise')) + '</span></div>';
       s2.exercises.forEach(e => {
         b += '<div class="factor"><span class="dot"></span><span class="txt">' + esc(t('ex.'+e.id)) +
-          '</span><span class="w">' + esc(numExpr(e.sets + '×' + targetRangeText(EX_BY_ID[e.id]))) + ' RIR' + e.rir + '</span></div>';
+          '</span><span class="w">' + esc(numExpr(e.sets + '×' + targetRangeText(EX_BY_ID[e.id], e))) + ' RIR' + e.rir + '</span></div>';
       });
       b += '</div>';
     });
@@ -3112,7 +3702,28 @@ function setOnbMinutes(v){
   const st = getState(); profileSet(st.profile, 'sessionMinutes', mins[i]); saveState();
   const o = document.getElementById('obMinV'); if(o) o.textContent = t('onb.avail.len.' + mins[i]);
 }
-function setP(k,v){ const s = getState(); profileSet(s.profile, k, v); saveState(); render(); }
+function setP(k,v){
+  const s = getState(); let uncertainUnits=0, uncertainWeights=0;
+  if(k === 'unit'){
+    if((v !== 'kg' && v !== 'lb') || v === s.profile.unit) return;
+    if(!['kg','lb'].includes(s.profile.unit)){toast(t('intel.unitProfileUnknown'),'alert');return;}
+    if(LOAD_FAILED || STORAGE_READ_FAILED || STORAGE_FAILED || STORE_CONFLICT){
+      toast(t('unit.storageFirst'), 'alert'); return;
+    }
+    /* The log and the draft are separate localStorage writes. Refuse a direct
+       change while a draft may exist; markers cover a cross-tab race. */
+    const sheetHasWeights = !!document.querySelector('#sheetHost #bw_v, #sheetHost [data-act="closeSessionEditor"]');
+    if(ACTIVE || sheetHasWeights || !draftCanStart() || LAST_DRAFT_RAW !== null){
+      toast(t('unit.finishFirst'), 'alert'); return;
+    }
+    convertStateUnits(s, v);
+    uncertainUnits=(s.sessions || []).filter(x=>x && x.unitUncertain===true).length;
+    uncertainWeights=(s.bodyweights || []).filter(x=>x && x.unitUncertain===true).length;
+  } else profileSet(s.profile, k, v);
+  const saved=saveState(); render();
+  if(saved && (uncertainUnits || uncertainWeights))
+    toast(t('intel.unitSwitchSummary',{n:uncertainUnits,m:uncertainWeights}),'alert');
+}
 
 /* Training focus has two setters rather than one, because the two answers do
    different things: `setEmphasis` picks which strategy the generator follows,
@@ -3187,14 +3798,16 @@ function syncShiftPreview(){
   const a = ($('#sh_s')||{}).value, b = ($('#sh_e')||{}).value, el = $('#sh_prev');
   if(!el) return;
   if(!a || !b){ el.textContent = ''; return; }
-  const today = dateKey(Date.now());
-  const hrs = shiftHours({ start: today+'T'+a, end: today+'T'+b });
-  el.textContent = (hrs > 0 ? hrs.toFixed(1) + ' h' : '') + (b <= a ? ' · ' + t('shift.crosses') : '');
+  const start = fromLocalInput(a), end = fromLocalInput(b);
+  if(!Number.isFinite(start) || !Number.isFinite(end) || end <= start){ el.textContent = t('shift.invalid'); return; }
+  el.textContent = ((end-start)/HOUR).toFixed(1) + ' h' +
+    (dateKey(start) !== dateKey(end) ? ' · ' + t('shift.crosses') : '');
 }
 function addShiftFromOnb(){
   const a = ($('#sh_s')||{}).value, b = ($('#sh_e')||{}).value;
-  if(!a || !b) return;
-  addShift({ start: dateKey(Date.now())+'T'+a, end: dateKey(Date.now())+'T'+b });
+  const start = fromLocalInput(a), end = fromLocalInput(b);
+  if(!Number.isFinite(start) || !Number.isFinite(end) || end <= start){ toast(t('shift.invalid'),'alert'); return; }
+  addShift({start:a, end:b});
   render();
 }
 function finishOnboarding(){

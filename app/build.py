@@ -35,10 +35,22 @@ def read(p):
 from tools.css_packaging import strip_isolated_comments
 css = strip_isolated_comments(read("css/app.css"))
 
-js_parts = []
-for s in SCRIPTS:
-    js_parts.append("/* ===== %s ===== */\n%s" % (s, read(s)))
-js = "\n\n".join(js_parts)
+# Keep source readable while omitting safe indentation in the standalone.
+# These source-specific transforms fail closed and preserve comments/notices.
+from tools.js_packaging import compact_code_indentation
+
+def script_for_release(path):
+    source = read(path)
+    if path in ("js/ui/screens.js", "js/ui/modules.js", "js/engine/why.js",
+                "js/ui/printsheet.js", "js/ui/movement.js", "js/engine/program.js",
+                "js/engine/progression.js", "js/engine/readiness.js", "js/data/modules.js",
+                "js/data/ex_logging.js", "js/data/ex_meta.js", "js/data/lessons.js",
+                "js/i18n/print.js", "js/i18n/movement.js", "js/core/store.js", "js/ui/workout.js",
+                "js/core/profile.js", "js/engine/recovery.js", "js/ui/motion.js",
+                "js/data/exercises.js", "js/core/time.js",
+                "js/core/acts.js", "js/ui/anatomy3d.js", "js/data/anatomy_map.js"):
+        return compact_code_indentation(source)
+    return source
 
 
 def data_uri(p, mime):
@@ -89,12 +101,52 @@ css = re.sub(r'url\("\.\./img/([\w.-]+\.jpg)"\)',
 html = html.replace('<link rel="stylesheet" href="css/app.css">',
                     "<style>\n" + css + "\n</style>")
 
+# Large translation and intelligence sources are compressed *byte for byte* in
+# the single-file build, then synchronously restored as classic scripts in their
+# original order. The locked inflater carries its complete MIT notice. Unlike a
+# network loader this works from file:// without eval or DecompressionStream.
+# Each restored source receives its own CSP hash below. The boot-script rewrite
+# below must never be hidden inside a compressed source.
+
+PACKED_SCRIPTS = (
+    "js/i18n/ui.js", "js/i18n/exercises.js", "js/i18n/screens.js", "js/i18n/acc.js",
+    "js/i18n/ar.js", "js/i18n/v2.js", "js/i18n/science.js", "js/i18n/science2.js", "js/i18n/modes.js", "js/i18n/data_safety.js", "js/i18n/lesson_bodies_en.js", "js/i18n/lesson_bodies_fr.js",
+    "js/i18n/lesson_bodies_es_de.js", "js/i18n/lesson_bodies_it_nl_ar.js",
+    "js/i18n/focus.js", "js/i18n/intelligence.js", "js/data/evidence.js",
+    "js/engine/intelligence.js", "js/ui/intelligence.js", "js/ui/science.js",
+)
+if len(set(PACKED_SCRIPTS)) != len(PACKED_SCRIPTS) or tuple(src for src in SCRIPTS if src in PACKED_SCRIPTS) != PACKED_SCRIPTS:
+    raise SystemExit("packed scripts must occur exactly once and in source order")
+if any("document.addEventListener('DOMContentLoaded', boot);" in read(src) for src in PACKED_SCRIPTS):
+    raise SystemExit("the standalone boot rewrite cannot be inside a packed script")
+PACKED_LOADER = """\nfunction ancestorInflateScript(id){
+  const node=document.getElementById(id),bin=atob(node.textContent.trim());
+  const bytes=new Uint8Array(bin.length);
+  for(let i=0;i<bin.length;i++) bytes[i]=bin.charCodeAt(i);
+  const code=new TextDecoder('utf-8',{fatal:true}).decode(ANCESTOR_INFLATE.gunzipSync(bytes));
+  const script=document.createElement('script'); script.textContent=code;
+  document.head.appendChild(script); document.head.removeChild(script);
+}\n"""
+
 # scripts, in document order
+import gzip
+inserted_inflater = False
 for src in SCRIPTS:
     tag = '<script src="%s"></script>' % src
     if tag not in html:
         raise SystemExit("index.html is missing " + tag)
-    html = html.replace(tag, "<script>/* ===== %s ===== */\n%s\n</script>" % (src, read(src)))
+    if src in PACKED_SCRIPTS:
+        prefix = ''
+        if not inserted_inflater:
+            prefix = '<script>' + read('js/vendor/fflate-inflate.js') + PACKED_LOADER + '</script>'
+            inserted_inflater = True
+        ident = 'ancestor-packed-' + str(PACKED_SCRIPTS.index(src))
+        payload = base64.b64encode(gzip.compress(read(src).encode('utf-8'), compresslevel=9, mtime=0)).decode('ascii')
+        replacement = (prefix + '<script type="text/plain" id="' + ident + '" data-source="' + src + '">' + payload +
+                       '</script><script>ancestorInflateScript("' + ident + '");</script>')
+    else:
+        replacement = "<script>/* ===== %s ===== */\n%s\n</script>" % (src, script_for_release(src))
+    html = html.replace(tag, replacement)
 
 # lazy payloads: inlined as gzip-compressed base64 inside text/plain blocks so
 # the browser never parses them until the Anatomy Lab asks for them, and the
@@ -175,11 +227,13 @@ def stamp_csp(doc):
     hashes = []
     for m in re.finditer(r'<script>([\s\S]*?)</script>', doc):
         hashes.append(sha(m.group(1)))
-    for rel in LAZY_SCRIPTS:
+    for rel in LAZY_SCRIPTS + list(PACKED_SCRIPTS):
         fp = os.path.join(ROOT, rel)
         if os.path.exists(fp):
             with open(fp, 'r', encoding='utf-8') as fh:
                 hashes.append(sha(fh.read()))
+        else:
+            raise SystemExit('missing CSP-hashed payload: ' + rel)
     if not hashes:
         return doc
     return doc.replace("script-src 'self' 'wasm-unsafe-eval';",

@@ -27,7 +27,7 @@
      b         the element's checked state
      e         the element itself
      o         whether its parent <details> is open
-     hour      the value clipped to an hour-of-day
+     hour      the time value as fractional hours of the day
 
    The `n` marker is not decoration. Inline handlers were re-parsed from text,
    so a number interpolated into `onclick="addSet(3)"` arrived as a number and a
@@ -51,7 +51,10 @@ function arg(el, i){
   const t = el.getAttribute('data-t' + i);
   if(t === 'v') return el.value;
   if(t === 'N') return +el.value;
-  if(t === 'hour') return +el.value.slice(0, 2);
+  if(t === 'hour'){
+    const m = /^(\d{2}):(\d{2})$/.exec(el.value);
+    return m && +m[1] < 24 && +m[2] < 60 ? +m[1] + +m[2] / 60 : undefined;
+  }
   if(t === 'b') return el.checked;
   if(t === 'e') return el;
   if(t === 'o') return !el.parentElement.open;
@@ -156,7 +159,7 @@ ACT('setRecSim',                    el => setRecSim(arg(el, 1), arg(el, 2)));
 
 /* the printed sheet */
 ACT('openPrintCard',                el => openPrintCard(arg(el, 1)));
-ACT('openPrintRecord',              el => openPrintRecord(arg(el, 1)));
+ACT('openPrintRecord',              el => openPrintRecord(arg(el, 1), arg(el, 2)));
 
 /* science hub, lessons and explainers */
 ACT('acceptWhy',                    el => acceptWhy());
@@ -166,7 +169,7 @@ ACT('finishQuiz',                   el => finishQuiz(arg(el, 1)));
 ACT('markRead',                     el => markRead(arg(el, 1)));
 ACT('openExplorer',                 el => openExplorer(arg(el, 1)));
 ACT('openLesson',                   el => openLesson(arg(el, 1)));
-ACT('openWhy',                      el => openWhy(arg(el, 1), arg(el, 2)));
+ACT('openWhy',                      el => openWhy(arg(el, 1), arg(el, 2), arg(el, 3), arg(el, 4)));
 ACT('rejectWhy',                    el => rejectWhy());
 ACT('retryQuiz',                    el => retryQuiz(arg(el, 1)));
 ACT('setMechEx',                    el => setMechEx(arg(el, 1)));
@@ -174,6 +177,58 @@ ACT('setSciCat',                    el => setSciCat(arg(el, 1)));
 ACT('setSciQuery',                  el => setSciQuery(arg(el, 1)));
 ACT('setSciView',                   el => setSciView(arg(el, 1)));
 ACT('setSim',                       el => setSim(arg(el, 1), arg(el, 2)));
+
+/* Optional personal intelligence — every input is local and user supplied. */
+ACT('previewIntelPriority',  el => previewIntelPriority(arg(el, 1)));
+ACT('changeIntelPriorityInput', () => changeIntelPriorityInput());
+ACT('startIntelPriority',    el => startIntelPriority(arg(el, 1)));
+ACT('previewIntelTime',      el => previewIntelTime(arg(el, 1)));
+ACT('changeIntelTimeInput',  () => changeIntelTimeInput());
+ACT('startIntelTime',        el => startIntelTime(arg(el, 1)));
+ACT('openIntelReport',       el => openIntelReport(arg(el, 1)));
+ACT('openIntelResponse',     el => openIntelResponse(arg(el, 1)));
+ACT('refreshIntelResponse',  () => openIntelResponse(intelValue('intel_response_ex')));
+ACT('toggleIntelResponse',   () => toggleIntelResponse());
+ACT('clearIntelResponse',    el => clearIntelResponse(arg(el, 1), el));
+ACT('openIntelWorkoutOutcome',el => openIntelWorkoutOutcome(arg(el, 1), arg(el, 2)));
+ACT('openIntelSequence',     el => openIntelSequence(arg(el, 1)));
+ACT('saveIntelSequence',     el => saveIntelSequence(arg(el, 1), arg(el, 2), arg(el, 3)));
+ACT('deleteIntelSequence',   el => deleteIntelSequence(arg(el, 1), arg(el, 2), el));
+ACT('openIntelLighter',      el => openIntelLighter(arg(el, 1)));
+ACT('startIntelLighter',     el => startIntelLighter(arg(el, 1), arg(el, 2)));
+ACT('deleteIntelLighter',    el => deleteIntelLighter(arg(el, 1), arg(el, 2), arg(el, 3), arg(el, 4), el));
+ACT('openIntelFrequency',    () => openIntelFrequency());
+ACT('refreshIntelFrequency', () => openIntelFrequency(intelValue('intel_freq_ex')));
+ACT('openIntelVolume',       () => openIntelVolume());
+ACT('refreshIntelVolume',    el => {
+  const exercise=intelValue('intel_volume_ex');
+  openIntelVolume(exercise,exercise===arg(el,1) ? intelValue('intel_volume_days') : null);
+});
+ACT('openIntelVolumeQuestions', el => openIntelVolumeQuestions(intelValue('intel_volume_ex') || arg(el,1)));
+ACT('volumeQuestionPage',    el => openIntelVolumeQuestions(arg(el,1),arg(el,2)));
+ACT('saveIntelVolumeQuestion',() => saveIntelVolumeQuestion());
+ACT('deleteIntelVolumeQuestion',el => deleteIntelVolumeQuestion(arg(el,1),arg(el,2),arg(el,3),el));
+ACT('openIntelSides',        () => openIntelSides());
+ACT('refreshIntelSides',     () => openIntelSides(intelValue('intel_side_ex')));
+ACT('openIntelContext',      () => openIntelContext());
+ACT('saveIntelContext',      () => saveIntelContext());
+ACT('intelBodyweight',       () => intelBodyweight());
+ACT('openIntelSoreness',     () => openIntelSoreness());
+ACT('saveIntelSoreness',     () => saveIntelSoreness());
+ACT('openIntelNutrition',    () => openIntelNutrition());
+ACT('saveIntelNutrition',    el => saveIntelNutrition(arg(el, 1), el));
+ACT('openIntelMeasurements', () => openIntelMeasurements());
+ACT('saveIntelMeasurement',  () => saveIntelMeasurement());
+ACT('openIntelExperiments',  () => openIntelExperiments());
+ACT('saveIntelExperiment',   () => saveIntelExperiment());
+ACT('openIntelForecasts',    () => openIntelForecasts());
+ACT('openIntelSchedule',     () => openIntelSchedule());
+ACT('saveIntelSchedule',     () => saveIntelSchedule());
+ACT('deleteIntelSchedule',   el => deleteIntelSchedule(arg(el, 1), arg(el, 2), arg(el, 3), el));
+ACT('openIntelResponses',    () => openIntelResponses());
+ACT('saveIntelForecast',     el => saveIntelForecast(arg(el, 1)));
+ACT('reviewIntelForecast',   el => reviewIntelForecast(arg(el, 1), arg(el, 2), arg(el, 3), arg(el, 4)));
+ACT('deleteIntelEntry',      el => deleteIntelEntry(arg(el, 1), arg(el, 2), arg(el, 3), arg(el, 4), el));
 
 /* screens and onboarding */
 ACT('addRest',                      el => addRest(arg(el, 1)));
@@ -189,27 +244,48 @@ ACT('closeSessionEditor',           el => closeSessionEditor());
 ACT('closeSheet',                   el => closeSheet());
 ACT('deleteEditedSet',              el => deleteEditedSet(arg(el, 1)));
 ACT('deleteWholeSession',           el => deleteWholeSession());
+ACT('confirmHistoryDelete',         () => confirmHistoryDelete());
+ACT('cancelHistoryDelete',          () => cancelHistoryDelete());
 ACT('doErase',                      el => doErase());
 ACT('doExport',                     el => doExport());
 /* The header's single recovery control changes purpose with the failure. */
 ACT('storeRecovery',                () => {
   if(LOAD_FAILED) keepDamagedRecord();
   else if(STORAGE_FAILED || STORE_CONFLICT) doExport();
-  else if(RAW_DRAFT !== null) downloadUnreadableDraft();
-  else if(DRAFT_CONFLICT){ if(ACTIVE) doExport(); else reloadApp(); }
+  else if(DRAFT_UNIT_UNKNOWN && !DRAFT_CONFLICT) openDraftUnitSheet();
+  else if(RAW_DRAFT !== null && !DRAFT_UNIT_UNKNOWN) downloadUnreadableDraft();
+  else if(DRAFT_CONFLICT){ if(ACTIVE) downloadDraftCopy(ACTIVE,'ancestor-workout-draft.json'); else reloadApp(); }
+  else if(ACTIVE && !STORAGE_READ_FAILED && !DRAFT_MAIN_PENDING && draftAlreadyRecorded(ACTIVE))
+    downloadDraftCopy(ACTIVE,'ancestor-workout-draft.json');
   else if(ACTIVE && DRAFT_STORAGE_FAILED) retryStore();
+  else if(MIRROR_UNCHECKED && DRAFT_MAIN_PENDING && ACTIVE) openPendingMirrorSheet();
   else if(MIRROR_UNCHECKED) keepUncheckedMirror();
   else if(ERASE_INCOMPLETE) dismissEraseNotice();
 });
+ACT('resolveDraftUnit',             el => resolveDraftUnit(arg(el, 1)));
+ACT('downloadUnreadableDraft',      () => downloadUnreadableDraft());
+ACT('downloadPendingDraft',         () => downloadPendingDraft());
+ACT('retryPendingMirror',           () => { closeSheet(); keepUncheckedMirror(); });
 ACT('doImport',                     el => doImport(arg(el, 1)));
+ACT('confirmImport',                () => confirmImport());
+ACT('advanceErase',                 () => advanceErase());
+ACT('confirmErase',                 () => confirmErase());
+ACT('cancelActionReview',           () => cancelActionReview());
+ACT('confirmActionReview',          () => confirmActionReview());
 ACT('editField',                    el => editField(arg(el, 1), arg(el, 2), arg(el, 3)));
 ACT('finishOnboarding',             el => finishOnboarding());
 ACT('markWarmupEditedSet',          el => markWarmupEditedSet(arg(el, 1)));
+ACT('resolveHistoryUnit',           el => resolveHistoryUnit(arg(el, 1), arg(el, 2)));
+ACT('confirmHistoryUnit',           () => confirmHistoryUnit());
+ACT('cancelHistoryUnit',            () => cancelHistoryUnit());
+ACT('resolveBodyweightUnit',        el => resolveBodyweightUnit(arg(el, 1), arg(el, 2), arg(el, 3)));
+ACT('confirmBodyweightUnit',        () => confirmBodyweightUnit());
+ACT('cancelBodyweightUnit',         () => cancelBodyweightUnit());
 ACT('onbNext',                      el => onbNext());
 ACT('openAnalysis',                 el => openAnalysis());
-ACT('openExerciseDetail',           el => openExerciseDetail(arg(el, 1)));
+ACT('openExerciseDetail',           el => openExerciseDetail(arg(el, 1), arg(el, 2), arg(el, 3)));
 ACT('openMobileMuscleSheet',        el => openMobileMuscleSheet());
-ACT('openSessionEditor',            el => openSessionEditor(arg(el, 1), arg(el, 2)));
+ACT('openSessionEditor',            el => openSessionEditor(arg(el, 1), arg(el, 2), arg(el, 3)));
 ACT('openSheet',                    el => openSheet(arg(el, 1)));
 ACT('pickFeel',                     el => pickFeel(arg(el, 1), arg(el, 2)));
 ACT('pickLang',                     el => pickLang(arg(el, 1)));
@@ -318,4 +394,6 @@ ACT('setSessionSubGo',              (el) => {
   SESSION_SUB = (ACTIVE && sub === 'plan') ? 'plan-peek' : sub;
   go('session');
 });
-ACT('setSleepHours',                (el) => { setP('sleepHours', arg(el, 1)); const lab = document.getElementById('sl_v'); if(lab) lab.textContent = el.value; });
+ACT('setSleepHours',                el => setSleepHours(arg(el, 1)));
+ACT('setUsualWake',                 el => { const h = arg(el, 1); if(Number.isFinite(h)){ profileSet(getState().profile, 'usualWake', h); saveState(); } });
+ACT('toggleSleepBaseline',          el => toggleSleepBaseline());

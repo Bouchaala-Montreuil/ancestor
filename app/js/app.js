@@ -155,10 +155,13 @@ function paintStoreFlag(){
   const eraseIncomplete = (typeof ERASE_INCOMPLETE !== 'undefined') && ERASE_INCOMPLETE;
   const mirrorUnchecked = (typeof MIRROR_UNCHECKED !== 'undefined') && MIRROR_UNCHECKED;
   const draftUnreadable = (typeof RAW_DRAFT !== 'undefined') && RAW_DRAFT !== null;
+  const draftUnitUnknown = (typeof DRAFT_UNIT_UNKNOWN !== 'undefined') && DRAFT_UNIT_UNKNOWN !== null;
   const draftConflict = (typeof DRAFT_CONFLICT !== 'undefined') && DRAFT_CONFLICT;
   const draftFailing = (typeof ACTIVE !== 'undefined' && ACTIVE &&
                         typeof DRAFT_STORAGE_FAILED !== 'undefined' && DRAFT_STORAGE_FAILED);
-  if(!failing && !damaged && !draftFailing && !conflict && !eraseIncomplete && !draftUnreadable && !draftConflict && !mirrorUnchecked){
+  const draftRecorded = !!(typeof ACTIVE !== 'undefined' && ACTIVE && !damaged &&
+                         !STORAGE_READ_FAILED && !DRAFT_MAIN_PENDING && draftAlreadyRecorded(ACTIVE));
+  if(!failing && !damaged && !draftFailing && !conflict && !eraseIncomplete && !draftUnreadable && !draftConflict && !draftRecorded && !mirrorUnchecked){
     if(!el.hidden){ el.hidden = true; }
     cancelStoreRetry();
     return;
@@ -180,14 +183,22 @@ function paintStoreFlag(){
     /* The ordinary export contains the log, not the active draft. Say so. */
     if(bEl) bEl.textContent = ACTIVE ? t('workout.storeActive') : t('app.store.body');
     if(xEl) xEl.textContent = t('you.export');
-  } else if(draftUnreadable){
+  } else if(draftUnitUnknown && !draftConflict){
+    if(tEl) tEl.textContent = t('unit.draftTitle');
+    if(bEl) bEl.textContent = t('unit.draftQuestion');
+    if(xEl) xEl.textContent = t('unit.draftReview');
+  } else if(draftUnreadable && !draftUnitUnknown){
     if(tEl) tEl.textContent = t('data.draftUnreadableTitle');
     if(bEl) bEl.textContent = t('data.draftUnreadable');
     if(xEl) xEl.textContent = t('data.draftDownload');
   } else if(draftConflict){
     if(tEl) tEl.textContent = t('data.draftConflictTitle');
     if(bEl) bEl.textContent = ACTIVE ? t('data.draftConflictActive') : t('data.draftConflictIdle');
-    if(xEl) xEl.textContent = ACTIVE ? t('data.exportLabel') : t('data.draftReload');
+    if(xEl) xEl.textContent = ACTIVE ? t('data.draftDownload') : t('data.draftReload');
+  } else if(draftRecorded){
+    if(tEl) tEl.textContent = t('data.draftRecordedTitle');
+    if(bEl) bEl.textContent = t('data.draftRecordedBody') + (draftFailing ? ' ' + t('workout.draftBody') : '');
+    if(xEl) xEl.textContent = t('data.draftDownload');
   } else if(draftFailing){
     if(tEl) tEl.textContent = t('workout.draftTitle');
     if(bEl) bEl.textContent = t('workout.draftBody');
@@ -195,7 +206,8 @@ function paintStoreFlag(){
   } else if(mirrorUnchecked){
     if(tEl) tEl.textContent = t('data.mirrorTitle');
     if(bEl) bEl.textContent = t('data.mirrorBody') + (ACTIVE ? ' ' + t('data.exportNote') : '');
-    if(xEl) xEl.textContent = t('btn.retry');
+    if(xEl) xEl.textContent = (typeof DRAFT_MAIN_PENDING !== 'undefined' && DRAFT_MAIN_PENDING && ACTIVE)
+      ? t('unit.draftReview') : t('btn.retry');
   } else {
     if(tEl) tEl.textContent = t('data.eraseIncompleteTitle');
     if(bEl) bEl.textContent = t('data.eraseIncomplete');
@@ -274,6 +286,7 @@ function keepDamagedRecord(){
     return false;
   }
   const saved = saveState();
+  if(typeof reconcileActiveDraftUnits === 'function') reconcileActiveDraftUnits();
   paintStoreFlag();
   try{ render(); }catch(e){}
   if(saved) toast(t('app.load.kept'), 'ok');
@@ -293,7 +306,10 @@ function storeNeedsRetry(){
 }
 function retryStore(){
   if(!storeNeedsRetry()) return false;
-  if(typeof STORAGE_FAILED !== 'undefined' && STORAGE_FAILED && !STORE_CONFLICT) saveState();
+  if(typeof STORAGE_FAILED !== 'undefined' && STORAGE_FAILED && !STORE_CONFLICT){
+    saveState();
+    if(reconcileActiveDraftUnits()){ try{ render(); }catch(e){} toast(t('unit.draftConverted'), 'alert'); }
+  }
   if(typeof ACTIVE !== 'undefined' && ACTIVE &&
      typeof DRAFT_STORAGE_FAILED !== 'undefined' && DRAFT_STORAGE_FAILED && !DRAFT_CONFLICT) saveDraft();
   return !storeNeedsRetry();
@@ -665,24 +681,33 @@ function boot(){
   bootCopy();
   loadState();
   const s = getState();
+  /* A marked workout can be restored before the asynchronous mirror check.
+     Keep its original unit until the missing primary is recovered or the
+     mirror has explicitly been dealt with. */
+  try{
+    DRAFT_MAIN_PENDING = (STORAGE_READ_FAILED || LAST_STORED_RAW === null) &&
+      localStorage.getItem(DRAFT_KEY) !== null && localStorage.getItem(DRAFT_ERASE_KEY) === null &&
+      localStorage.getItem(IDB_ERASE_KEY) === null && !/jsdom/i.test(navigator.userAgent || '');
+  }catch(e){ DRAFT_MAIN_PENDING = !!STORAGE_READ_FAILED; }
   const restored = loadDraft();
-  if(restored && ACTIVE) restoreRestFromDraft();
+  if(restored && ACTIVE && !draftAlreadyRecorded(ACTIVE)) restoreRestFromDraft();
   if(!s.onboarded) VIEW = 'onb';
   else if(ACTIVE) VIEW = 'session';
   render();
   handleHashShortcut();
   try { if(typeof dismissAppBoot === 'function') dismissAppBoot(); } catch(e){}
-  if(restored && ACTIVE) toast(t('session.draftRestored'), 'ok');
+  if(restored && ACTIVE) toast(t(DRAFT_UNIT_CONVERTED ? 'unit.draftConverted' : 'session.draftRestored'), 'ok');
   try {
     if(typeof requestPersistentStorage === 'function'){
       requestPersistentStorage(() => { if(VIEW === 'profile') render(); });
     }
     if(typeof idbRecoverIfEmpty === 'function'){
       idbRecoverIfEmpty((rec, saved) => {
-        if(rec && rec.onboarded){
-          if(VIEW === 'onb') VIEW = ACTIVE ? 'session' : 'home';
-          render(); if(saved) toast(t('you.recovered'), 'ok');
-        }
+        const settled = settlePendingDraft();
+        if(rec && rec.onboarded && VIEW === 'onb') VIEW = ACTIVE ? 'session' : 'home';
+        if(rec || settled.converted || settled.completed) render();
+        if(settled.converted) toast(t('unit.draftConverted'), 'alert');
+        else if(rec && saved) toast(t('you.recovered'), 'ok');
       });
     }
   } catch(e){}
@@ -711,7 +736,19 @@ function boot(){
   /* Another tab wrote: adopt it rather than overwrite it later. */
   window.addEventListener('storage', ev => {
     if(ev && ev.key === IDB_UNCHECKED_KEY){
-      MIRROR_UNCHECKED = ev.newValue !== null; paintStoreFlag(); return;
+      MIRROR_UNCHECKED = ev.newValue !== null;
+      /* Another tab may have resolved the mirror. Only settle against this
+         tab's profile if it still matches the actual primary record. */
+      if(!MIRROR_UNCHECKED && DRAFT_MAIN_PENDING && !LOAD_FAILED && !STORAGE_READ_FAILED && !STORAGE_FAILED && !STORE_CONFLICT){
+        try{
+          if(localStorage.getItem(STORE_KEY) === LAST_STORED_RAW){
+            const settled = settlePendingDraft();
+            if(settled.converted || settled.completed) render();
+            if(settled.converted) toast(t('unit.draftConverted'), 'alert');
+          }
+        }catch(e){}
+      }
+      paintStoreFlag(); return;
     }
     if(ev && ev.key === DRAFT_KEY){
       if(ev.newValue !== LAST_DRAFT_RAW){ DRAFT_CONFLICT = true; if(ACTIVE) DRAFT_STORAGE_FAILED = true; paintStoreFlag(); }
@@ -723,8 +760,28 @@ function boot(){
     if(STORAGE_FAILED || STORE_CONFLICT || LOAD_FAILED){
       STORE_CONFLICT = true; paintStoreFlag(); return;
     }
+    /* An open bodyweight or history editor holds unsaved inputs outside the
+       state object. Do not relabel them if another tab changes the unit. */
+    const pendingWeights = document.querySelector('#sheetHost #bw_v, #sheetHost [data-act="closeSessionEditor"]');
+    if(pendingWeights){
+      STORE_CONFLICT = true; paintStoreFlag();
+      const panel = pendingWeights.closest('.sheet-panel');
+      if(panel && !panel.querySelector('[data-storage-sheet-warning]')){
+        const warning = document.createElement('p');
+        warning.className = 'banner warn'; warning.setAttribute('role', 'status');
+        warning.setAttribute('data-storage-sheet-warning', '');
+        warning.textContent = t('unit.editorConflict'); panel.insertBefore(warning, panel.children[1] || null);
+      }
+      return;
+    }
     try{ reloadState(); }catch(e){ return; }
+    /* A second tab can change the profile between this tab's draft check and
+       its save. Marked draft loads follow the newly adopted unit, never merely
+       its label. A failed/conflicting draft write remains visibly protected. */
+    const settled = !MIRROR_UNCHECKED && DRAFT_MAIN_PENDING ? settlePendingDraft() : null;
+    const converted = settled ? settled.converted : reconcileActiveDraftUnits();
     try{ render(); }catch(e){}
+    if(converted) toast(t('unit.draftConverted'), 'alert');
   });
   window.addEventListener('error', ev => { if(ev && ev.error) reportUncaught(ev.error); });
   window.addEventListener('unhandledrejection', ev => { if(ev && ev.reason) reportUncaught(ev.reason); });

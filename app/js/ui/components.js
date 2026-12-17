@@ -305,9 +305,8 @@ function anatomyFigure(state, opts){
 function readinessMeter(value, stateKey, opts){
   const o = opts || {};
   if(value === null || value === undefined){
-    return '<div class="readiness"><div class="v" style="font-size:15px">' + esc(t('home.insufficient')) +
-           '</div><div class="bar"><i style="width:0%"></i></div><div class="cap">' +
-           esc(t('readiness.noscore')) + '</div></div>';
+    return '<div class="readiness is-unknown"><div class="v" aria-hidden="true">—</div>' +
+           '<div class="cap">' + esc(t('readiness.noscore')) + '</div></div>';
   }
   const rounded = Math.round(value*100/5)*5;
   const pct = Math.max(0, value < 1 ? Math.min(95, rounded) : Math.min(100, rounded));
@@ -557,23 +556,24 @@ function barChart(opts){
 function timelineStrip(state, now){
   const p = state.profile || {};
   const anchor = p.usualWake != null ? p.usualWake : 4;
+  const today = bioDayStart(now, anchor);
   let h = '<div class="tl">';
   for(let i=0;i<7;i++){
-    const d0 = bioDayStart(now + i*86400000, anchor), d1 = d0 + 86400000;
+    const d0 = bioDayOffset(today, i, anchor), d1 = bioDayOffset(today, i+1, anchor), span = d1-d0;
     let blocks = '';
     (state.sleep||[]).forEach(r => {
       const s = sleepRange(r); if(!s) return;
       if(s.end > d0 && s.start < d1){
-        const a = Math.max(0,(s.start-d0)/86400000), b = Math.min(1,(s.end-d0)/86400000);
+        const a = Math.max(0,(s.start-d0)/span), b = Math.min(1,(s.end-d0)/span);
         blocks += '<div class="sleep" style="top:' + (a*100).toFixed(1) + '%;height:' + ((b-a)*100).toFixed(1) + '%"></div>';
       }
     });
     shiftsOverlapping(state.shifts, d0, d1).forEach(s => {
-      const a = Math.max(0,(s.range.start-d0)/86400000), b = Math.min(1,(s.range.end-d0)/86400000);
+      const a = Math.max(0,(s.range.start-d0)/span), b = Math.min(1,(s.range.end-d0)/span);
       blocks += '<div class="shift" style="top:' + (a*100).toFixed(1) + '%;height:' + ((b-a)*100).toFixed(1) + '%"></div>';
     });
     const isNow = now >= d0 && now < d1;
-    if(isNow) blocks += '<div class="now" style="top:' + (((now-d0)/86400000)*100).toFixed(1) + '%"></div>';
+    if(isNow) blocks += '<div class="now" style="top:' + (((now-d0)/span)*100).toFixed(1) + '%"></div>';
     h += '<div class="tlcol"><div class="lab">' + esc(dayLabel(d0, 'narrow')) + '</div>' +
          '<div class="track">' + blocks + '</div>' +
          '<div class="mk">' + new Date(d0).getDate() + '</div></div>';

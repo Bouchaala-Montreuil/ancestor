@@ -145,17 +145,22 @@ chk('step 6 — availability', txt().includes('How many days a week'));
 w.setP('daysPerWeek',3); w.setP('sessionMinutes',50); w.onbNext();
 chk('step 7 — shifts', txt().includes('Do you work shifts'));
 w.setP('shiftType','night');
-d.querySelector('#sh_s').value = '19:00';
-d.querySelector('#sh_e').value = '07:00';
-w.addShiftFromOnb();
-chk('a 19:00→07:00 shift is accepted', w.getState().shifts.length === 1);
+chk('shift onboarding starts with no invented dates', !d.querySelector('#sh_s').value && !d.querySelector('#sh_e').value && !w.getState().shifts.length);
+d.querySelector('#sh_s').value = '2026-10-21T19:00';
+d.querySelector('#sh_e').value = '2026-10-22T07:00';
+w.syncShiftPreview(); w.addShiftFromOnb();
+chk('an explicitly dated 19:00→07:00 shift is accepted', w.getState().shifts.length === 1 && w.getState().shifts[0].start === '2026-10-21T19:00');
 chk('a 12 h night shift is stored correctly',
     Math.abs(w.shiftHours(w.getState().shifts[0]) - 12) < 0.01,
     w.shiftHours(w.getState().shifts[0]) + ' h');
 chk('midnight crossing is disclosed in the UI', txt().includes('midnight'));
 w.onbNext();
 chk('step 8 — sleep', txt().includes('How much sleep'));
-w.setP('sleepHours',6); w.setP('sleepVariability',3); w.setP('usualWake',16);
+chk('the default sleep amount is not an answer', d.querySelector('#onb_slp').disabled && !w.getState().profile.sleepBaselineEnabled && w.getState().sleep.length === 0);
+d.querySelector('[data-act="toggleSleepBaseline"]').dispatchEvent(new w.MouseEvent('click',{bubbles:true}));
+const usual = d.querySelector('#onb_slp'); usual.value = '6'; usual.dispatchEvent(new w.Event('input',{bubbles:true}));
+chk('the opted-in onboarding slider saves the selected value', w.getState().profile.sleepHours === 6 && w.getState().profile.sleepBaselineEnabled && d.querySelector('#onb_slp_value .num').textContent === '6');
+d.querySelector('#onb_wake').value = '16:00'; d.querySelector('#onb_wake').dispatchEvent(new w.Event('input',{bubbles:true}));
 w.onbNext();
 chk('step 9 — training style', txt().includes('Which training style'));
 chk('no style is presented as universally optimal',
@@ -196,9 +201,15 @@ chk('and nothing else is in the bar', $$('#nav button').every(b =>
 group('2. Today — decision, anatomy, performance');
 w.go('home');
 chk('decision panel rendered', !!$('.decision'));
-chk('a TRAIN / MODIFY / REST state is shown',
-    ['TRAIN','MODIFY','REST'].some(s => txt().includes(s)),
-    ['TRAIN','MODIFY','REST'].filter(s => txt().includes(s)).join(','));
+{
+  const now = Date.now(), next = w.nextSession(w.getState(), now);
+  const decision = w.decide(w.getState(), next ? next.session.exercises.map(e=>e.id) : [], now);
+  const expected = w.t('decision.' + w.displayState(decision.state));
+  const actual = $('.decision .dec-state').textContent;
+  chk('the rendered verdict matches the engine, including an explicit unknown state', actual === expected, actual);
+  chk('an unknown verdict cannot display a fabricated readiness percentage',
+      decision.state !== 'unknown' || !$('.decision .readiness').textContent.includes('%'));
+}
 chk('the reason is stated, not just the label', $$('.factor').length > 0,
     $$('.factor').length + ' factors');
 chk('readiness meter present', !!$('.readiness'));
@@ -356,7 +367,7 @@ group('8. Editing the schedule and declared sleep');
 {
   w2.openSheet('sleep');
   const sl_s = d2.querySelector('#sl_s'), sl_e = d2.querySelector('#sl_e');
-  chk('sleep sheet opens with pre-filled fields', !!sl_s && !!sl_e);
+  chk('sleep sheet opens with empty dates and no invented rating', !!sl_s && !!sl_e && !sl_s.value && !sl_e.value && !d2.querySelector('#sl_q .on'));
   sl_s.value = '2026-10-21T09:00'; sl_e.value = '2026-10-21T15:00';   // daytime sleep
   w2.saveSleep();
   chk('daytime sleep accepted (night worker)', w2.getState().sleep.length === 1);
@@ -412,7 +423,7 @@ group('10. Export, erase and error handling');
   d2.createElement = orig;
   chk('export triggers a download', clicked);
 
-  w2.doErase();
+  w2.doErase(); w2.advanceErase(); w2.confirmErase();
   chk('erase clears storage', w2.localStorage.getItem('ancestor.state.v1') === null);
   /* Erase is a factory reset, so what comes back is a FIRST launch — which, since
      this pass, is the language question before the privacy one. */

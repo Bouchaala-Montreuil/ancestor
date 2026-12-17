@@ -344,7 +344,7 @@ group('7. Interactive learning modules');
       /Protein and sleep/i.test(seen[2].heading) && /stops being a stimulus/i.test(seen[3].heading) &&
       /accumulates over months/i.test(seen[4].heading));
   chk('stage 4 states progression is earned, never automatic',
-      /smallest practical increase|Nothing is added/i.test(seen[3].text));
+      /planned sets/i.test(seen[3].text) && /time passing never earns an increase/i.test(seen[3].text));
   chk('stage 5 states growth is slow and variable',
       /slow|months/i.test(seen[4].text) && /var|range of individual/i.test(seen[4].text));
   chk('each stage declares what kind of statement it is',
@@ -367,8 +367,17 @@ group('7. Interactive learning modules');
   chk('the model is labelled as a model, not data', /Model/i.test(d.querySelector('.energy-model').textContent));
   w.setEnergy('intake', 2000);
   chk('a deficit is described too', /draws on stored energy/i.test(d.getElementById('emNote').textContent));
-  chk('the module states ANCESTOR holds no intake data',
-      /does not track food intake|no data about you/i.test(d.querySelector('#screenBody').textContent));
+  /* The app can now store optional daily totals, but this educational model
+     must not silently turn them into a personal energy-balance calculation. */
+  const modelBefore = d.getElementById('emBal').textContent;
+  w.getState().intelligence.nutrition.push({id:'test-nutrition',date:Date.now(),day:'2026-10-30',energy:4200});
+  w.getState().profile.bodyweight = 76;
+  w.setModStep(2);
+  chk('the module discloses that it does not use optional nutrition or bodyweight entries',
+      /does not use your optional nutrition or bodyweight entries/i.test(d.querySelector('#screenBody').textContent) &&
+      /not a calculation of your energy balance/i.test(d.querySelector('#screenBody').textContent));
+  chk('optional intake and bodyweight records do not silently alter the illustrative energy model',
+      d.getElementById('emBal').textContent === modelBefore);
 
   w.setModStep(4);
   const last = d.querySelector('#screenBody').textContent.replace(/\s+/g,' ');
@@ -567,6 +576,8 @@ group('11. Onboarding step guard, split workout planner, live exercise addition 
   chk('adding an exercise mid-workout appends it to the active session',
       w.ANC.active.exercises.length === liveCount0 + 1);
   w.discardSession();
+  chk('discarding the live workout asks for in-page review', !!d.querySelector('[data-action-review]'));
+  w.confirmActionReview();
 
   /* Dedicated 88-Exercise Atlas Library */
   w.openExerciseLibrary();
@@ -642,7 +653,7 @@ group('11. Onboarding step guard, split workout planner, live exercise addition 
   chk('unilateral L/R split stores weaker limb as conservative progression rep count',
       w.ANC.active.exercises[uniIdx].sets[0].r === '8' &&
       /L 8 \/ R 10/.test(w.formatSet({ w:20, r:8, rL:8, rR:10 }, w.eval("EX_BY_ID['lunge']"), w.getState().profile)));
-  w.discardSession();
+  w.discardSession(); w.confirmActionReview();
 
   /* PWA / TWA manifest shortcuts (#sleep & #train) */
   w.location.hash = '#sleep';

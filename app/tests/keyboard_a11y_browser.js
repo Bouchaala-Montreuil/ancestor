@@ -144,6 +144,27 @@ async function axNode(page, selector){
     await page.evaluate(()=>onbGo(10));
     await key(page,'[data-act="finishOnboarding"]');
     check('finishing onboarding puts focus on Today’s heading',(await active(page)).tag==='H1');
+    // A zero-duration animation still starts off-screen until the first paint.
+    // Inspect synchronously, before an animation frame or timer can hide that.
+    async function instantReducedSheet(setting){
+      return page.evaluate(setting=>{
+        const previous=getState().profile.display.reducedMotion;
+        setDisplay('reducedMotion',setting); openSheet('sleep');
+        const dialog=document.querySelector('#sheetHost [role="dialog"]'), outer=dialog.parentElement;
+        const rect=dialog.getBoundingClientRect(), css=getComputedStyle(outer);
+        const info={top:rect.top,bottom:rect.bottom,height:innerHeight,animation:css.animationName,
+          inert:document.getElementById('main').hasAttribute('inert'),motion:document.documentElement.dataset.motion};
+        closeSheet(); setDisplay('reducedMotion',previous); return info;
+      },setting);
+    }
+    state=await instantReducedSheet('on');
+    check('the in-app reduced-motion setting opens a visible modal without waiting for animation',
+      state.motion==='on' && state.animation==='none' && state.top<state.height && state.bottom>0 && state.inert,JSON.stringify(state));
+    if(motion==='reduce'){
+      state=await instantReducedSheet('auto');
+      check('system reduced motion opens a visible modal without waiting for animation',
+        state.motion==='on' && state.animation==='none' && state.top<state.height && state.bottom>0 && state.inert,JSON.stringify(state));
+    }
     await key(page,'[data-remember="home-week"] > summary');
     const metricTip='[data-remember="home-week"] .metric:first-child .tip';
     await key(page,metricTip);
@@ -192,10 +213,14 @@ async function axNode(page, selector){
     check('Escape closes the sheet, restores its opener and releases the background',state.closed && state.restored && state.inert===0,JSON.stringify(state));
     await key(page,'[data-remember="home-week"] [data-act="openSheet"][data-a1="sleep"]');
     state=await page.evaluate(()=>({quality:QUALITY,visible:document.querySelector('#sl_q .on')?.dataset.a1,
-      pressed:document.querySelector('#sl_q [data-a1="3"]').getAttribute('aria-pressed')}));
-    check('cancelled sleep choices do not silently survive under a different displayed default',
-      state.quality===3 && state.visible==='3' && state.pressed==='true',JSON.stringify(state));
+      pressed:[...document.querySelectorAll('#sl_q button')].every(b=>b.getAttribute('aria-pressed')==='false')}));
+    check('cancelled sleep choices do not silently survive or become a default rating',
+      state.quality===null && !state.visible && state.pressed,JSON.stringify(state));
     await key(page,'#sl_q [data-a1="4"]');
+    await page.evaluate(() => {
+      document.querySelector('#sl_s').value = toLocalInput(Date.now()-8*3600000);
+      document.querySelector('#sl_e').value = toLocalInput(Date.now()-60000);
+    });
     await key(page,'[data-act="saveSleep"]');
     state=await page.evaluate(()=>({quality:getState().sleep.at(-1)?.quality,
       focus:document.activeElement?.matches('[data-act="openSheet"][data-a1="sleep"]'),inert:document.getElementById('main').hasAttribute('inert')}));

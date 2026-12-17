@@ -1,9 +1,9 @@
 /* ============================================================================
    ANCESTOR — Progressive overload engine
 
-   DETERMINISTIC. Same history in -> same recommendation out. No randomness,
-   no calendar, no generative model. The next target depends on what you
-   actually did, never on how many days have passed.
+   DETERMINISTIC. Same history, plan and evaluation time -> same recommendation.
+   No randomness or generative model. Time alone never earns an increase; a
+   long gap can trigger a conservative re-entry.
 
    Ten explicit rules (see RULES below). Every recommendation carries the
    reasons that produced it so the interface can explain itself.
@@ -36,12 +36,12 @@ function sessionScore(sets, ex, profile){
 const RULES = [
   'R1  Establish a baseline on the first exposure to an exercise.',
   'R2  Build repetitions within the target range at the current load.',
-  'R3  Increase the training variable only when every prescribed set reaches the top of the range at the target effort.',
+  'R3  Increase only when the planned working sets reach the target range at a consistent load and any recorded effort meets the target.',
   'R4  Hold the variable when the increase has not been earned.',
-  'R5  Reduce the variable when performance or technique deteriorates.',
+  'R5  Reduce the variable when the best recorded result falls below the target range; technique is not assessed.',
   'R6  A missed or delayed session never triggers an increase.',
   'R7  Repeated stagnation is flagged, not punished with more weight.',
-  'R8  A deload is recommended only after stagnation combined with fatigue evidence.',
+  'R8  An easier target follows two consecutive declines in comparable results.',
   'R9  Progress is tracked across weeks and months, not session to session.',
   'R10 Every change is explained in the interface.'
 ];
@@ -80,23 +80,35 @@ const TIME_STEP_SEC   = 10;
 const DIST_STEP_RATIO = 0.10;
 function roundSeconds(v){ return Math.max(5, Math.round(v/5)*5); }
 function roundDistance(m){ return Math.max(5, Math.round(m/5)*5); }
+/* A rounded reduction may otherwise round back up, or turn a very short
+   recorded effort into a larger target. Never increase on a step back. */
+function reducedMeasured(value, fallback, ratio, rounder){
+  if(value === null) return fallback;
+  if(value <= 5) return value;
+  const result = rounder(value * (1-ratio));
+  return result < value ? result : Math.max(5, rounder(value-5));
+}
+function reducedReps(out, range){
+  return out.prev && out.prev.reps !== null ? Math.min(range.lo, out.prev.reps) : range.lo;
+}
 
 const LOWER_PATTERNS = ['squat','hinge','calf'];
 
 /* ----------------------------------------------------------------------------
    recommend() — the single decision point for "what should I do today?"
    ---------------------------------------------------------------------------- */
-function recommend(state, exId, now){
+function recommend(state, exId, now, plan){
   const ex = EX_BY_ID[exId];
   if(!ex) return null;
   const unit = (state.profile && state.profile.unit) || 'kg';
   const profile = state.profile || {};
   const spec = exLogSpec(ex);
-  const range = exTargetRange(ex);
-  const hist = exerciseHistory(exId);
+  const range = exTargetRange(ex, plan);
+  const targetRir = plan && Number.isFinite(plan.rir) && plan.rir >= 0 ? plan.rir : ex.rir;
+  const hist = exerciseHistory(exId, state, now).filter(h => workingSets(h.sets).length);
   const out = {
     exId, unit, mode: spec.mode, axis: spec.axis, rangeUnit: range.unit,
-    lo: range.lo, hi: range.hi, rir: ex.rir,
+    lo: range.lo, hi: range.hi, rir: targetRir,
     reasons: [], rule: null, kind: null,
     load: null, assist: null,
     targetReps: null, targetTime: null, targetDistance: null,
@@ -113,7 +125,16 @@ function recommend(state, exId, now){
   }
 
   const last = hist[hist.length-1];
+  if(!historyLoadUsable(last,ex)){
+    /* Never reinterpret a conflicting historical number in the current unit,
+       nor fall back to an older workout and present it as the latest one. */
+    out.kind='hold'; out.rule='R4'; out.unitUnclear=true;
+    applyTarget(out,spec,range,null,null,range.lo);
+    out.reasons.push({k:'unitUnknown',tone:'warn',text:t('intel.unitProgressHold')});
+    return out;
+  }
   const lastSets = workingSets(last.sets);
+  out.unitAssumed=!!(last.unitAssumed && exerciseUsesRecordedLoad(ex,lastSets));
   const best = bestSetScore(lastSets, ex, profile);
 
   /* What the user actually did, on this exercise's own axis. */
@@ -123,6 +144,17 @@ function recommend(state, exId, now){
   const curTime   = best ? best.metrics.seconds : null;
   const curDist   = best ? best.metrics.distance : null;
   const curScore  = best ? best.score : 0;
+  /* A best set at a higher load (or less help) does not mean every set was
+     performed there. Use the easier recorded level when levels differ, and
+     never guess an omitted assistance amount. */
+  const contexts = lastSets.map(s => {
+    const m = setMetrics(s, ex, profile);
+    return spec.hasAssist ? m.assistance : (m.load || 0);
+  });
+  const sameContext = contexts.length > 0 && contexts.every(x => x === contexts[0]);
+  const referenceLoad = sameContext ? curLoad : spec.hasAssist
+    ? (contexts.some(x => x === null) ? null : Math.max.apply(null, contexts))
+    : Math.min.apply(null, contexts);
 
   /* How far the reference set got, on the axis that judges this exercise.
      Load, repetition and assistance work are all judged on repetitions: how
@@ -132,7 +164,7 @@ function recommend(state, exId, now){
                      : curReps;
   const bottomOfRange = range.lo;
 
-  const rirReported = lastSets.map(s => (s.rir === undefined || s.rir === null || s.rir === '') ? null : +s.rir).filter(x => x !== null);
+  const rirReported = lastSets.map(s => num(s.rir)).filter(x => x !== null && x >= 0);
   const worstRir = rirReported.length ? Math.max.apply(null, rirReported) : null;
 
   out.prev = { load: curLoad, reps: curReps, time: curTime, distance: curDist,
@@ -140,12 +172,13 @@ function recommend(state, exId, now){
 
   /* trend over the last three exposures */
   if(hist.length >= 2){
-    const scores = hist.slice(-3).map(h =>
-      sessionScore(workingSets(h.sets), ex, profile));
-    const cur = scores[scores.length-1];
-    const base = scores.slice(0,-1).reduce((a,b)=>a+b,0) / Math.max(1, scores.length-1);
-    const pct = base > 0 ? (cur-base)/base : 0;
-    out.trend = pct > 0.02 ? 'up' : (pct < -0.02 ? 'down' : 'flat');
+    const scores = comparableScores(hist.slice(-3), ex, profile);
+    if(scores){
+      const cur = scores[scores.length-1];
+      const base = scores.slice(0,-1).reduce((a,b)=>a+b,0) / Math.max(1, scores.length-1);
+      const pct = base > 0 ? (cur-base)/base : 0;
+      out.trend = pct > 0.02 ? 'up' : (pct < -0.02 ? 'down' : 'flat');
+    }
   }
 
   const daysSince = (now - last.date) / 86400000;
@@ -156,34 +189,33 @@ function recommend(state, exId, now){
     out.kind = 'reentry';
     out.rule = 'R6';
     if(spec.axis === 'load' || spec.axis === 'reps'){
-      out.load = curLoad === null ? null : roundLoadDown(curLoad * 0.95, ex, unit);
-      out.targetReps = range.lo;
+      out.load = referenceLoad === null ? null : roundLoadDown(referenceLoad * 0.95, ex, unit);
+      out.targetReps = reducedReps(out, range);
     } else if(spec.axis === 'assist'){
-      out.assist = curLoad === null ? null : Math.min(range.hi, (curLoad||0) + step);
-      out.targetReps = range.lo;
+      /* range.hi is repetitions, not a limit on machine assistance. A long
+         gap must never turn 20 kg of help into an unintended 12 kg. */
+      out.assist = referenceLoad === null ? null : referenceLoad + step;
+      out.targetReps = reducedReps(out, range);
     } else if(spec.axis === 'time'){
-      out.targetTime = curTime === null ? range.lo : Math.max(5, roundSeconds(curTime*0.9));
+      out.targetTime = reducedMeasured(curTime, range.lo, 0.10, roundSeconds);
+      out.load = referenceLoad;
     } else {
-      out.targetDistance = curDist === null ? range.lo : roundDistance(curDist*0.9);
+      out.targetDistance = reducedMeasured(curDist, range.lo, 0.10, roundDistance);
+      out.load = referenceLoad;
     }
-    out.reasons.push({ k:'r6', tone:'warn',
-      text: 'Long gap (' + Math.round(daysSince) + ' days) since the last exposure to this exercise. ' +
-            'Re-establish slightly below your last result and rebuild before pushing on. Time alone never earns an increase.' });
+    out.reasons.push({ k:'r6', tone:'warn', text:t('progress.reasonGap', {n:Math.round(daysSince)}) });
     return out;
   }
 
   /* ---- R5/R8: deterioration ------------------------------------------- */
-  const scoreAt = i => sessionScore(workingSets(hist[i].sets), ex, profile);
-  const declinedTwice = hist.length >= 3 &&
-      scoreAt(hist.length-1) < scoreAt(hist.length-2) &&
-      scoreAt(hist.length-2) < scoreAt(hist.length-3);
+  const recentScores = hist.length >= 3 ? comparableScores(hist.slice(-3), ex, profile) : null;
+  const declinedTwice = !!recentScores && recentScores[2] < recentScores[1] && recentScores[1] < recentScores[0];
 
   if(declinedTwice){
     out.kind = 'deload';
     out.rule = 'R8';
-    reduceBy(out, spec, range, curLoad, curTime, curDist, ex, unit, 0.10, step);
-    out.reasons.push({ k:'r8', tone:'down',
-      text: 'Performance dropped in two consecutive sessions. Follow the adjusted target and rebuild.' });
+    reduceBy(out, spec, range, referenceLoad, curTime, curDist, ex, unit, 0.10, step);
+    out.reasons.push({ k:'r8', tone:'down', text:t('progress.reasonDecline') });
     return out;
   }
 
@@ -192,16 +224,14 @@ function recommend(state, exId, now){
   if(fellShort){
     out.kind = 'reduce';
     out.rule = 'R5';
-    reduceBy(out, spec, range, curLoad, curTime, curDist, ex, unit, 0.075, step);
-    out.reasons.push({ k:'r5', tone:'down',
-      text: 'Last session fell short of the target range. Follow the adjusted target and rebuild.' });
+    reduceBy(out, spec, range, referenceLoad, curTime, curDist, ex, unit, 0.075, step);
+    out.reasons.push({ k:'r5', tone:'down', text:t('progress.reasonShort') });
     return out;
   }
 
   /* ---- R7: stagnation -------------------------------------------------- */
-  const stagnant = hist.length >= 3 && (function(){
-    const s3 = hist.slice(-3).map((h,i) => scoreAt(hist.length-3+i));
-    const mx = Math.max.apply(null, s3), mn = Math.min.apply(null, s3);
+  const stagnant = !!recentScores && (function(){
+    const mx = Math.max.apply(null, recentScores), mn = Math.min.apply(null, recentScores);
     return mx > 0 && (mx-mn)/mx < 0.02;
   })();
 
@@ -211,15 +241,53 @@ function recommend(state, exId, now){
     if(spec.axis === 'distance') return m.distance !== null && m.distance >= range.hi;
     return m.reps !== null && m.reps >= range.hi;
   });
-  const effortMet = (worstRir === null)
-    ? allSetsAtTop
-    : (worstRir <= ex.rir);
+  const effortMet = (worstRir === null) ? allSetsAtTop : (worstRir <= targetRir);
+
+  /* With unknown assistance there is no amount to reduce; with zero there
+     is no lower assistance. Neither situation is an earned increase. */
+  if(allSetsAtTop && effortMet && spec.axis === 'assist' &&
+     (referenceLoad === null || (sameContext && referenceLoad <= 0))){
+    out.kind = 'hold'; out.rule = 'R4'; out.assist = referenceLoad; out.targetReps = range.hi;
+    out.reasons.push({k:'r4', tone:'warn', text:t(referenceLoad === null ? 'progress.assistUnknown' : 'progress.assistZero')});
+    return out;
+  }
+
+  /* Skipped or deleted sets are not stored as completed sets. A legacy log
+     without its original set count cannot prove the full plan was completed.
+     If the current plan asks for more, require that count too. */
+  const currentCount = plan && (Number.isInteger(plan.sets) ? plan.sets
+    : plan.plan && Number.isInteger(plan.plan.sets) ? plan.plan.sets : plan.prescribed);
+  const plannedCount = last.plannedSets === null ? null : Math.max(last.plannedSets,
+    Number.isInteger(currentCount) && currentCount > 0 ? currentCount : 0);
+  if(allSetsAtTop && effortMet &&
+     (plannedCount === null || lastSets.length < plannedCount || !sameContext)){
+    out.kind = 'hold'; out.rule = 'R4';
+    holdAndBuild(out, spec, range, referenceLoad, curTime, curDist, curReps, step);
+    if(spec.axis === 'time') out.targetTime = Math.min(range.hi, curTime === null ? range.lo : curTime);
+    if(spec.axis === 'distance') out.targetDistance = Math.min(range.hi, curDist === null ? range.lo : curDist);
+    const reason = plannedCount === null ? t('progress.noSetPlan')
+      : lastSets.length < plannedCount ? t('progress.incompleteSets', {n:lastSets.length,m:plannedCount})
+      : t('progress.mixedSets');
+    out.reasons.push({k:'r4', tone:'warn', text:reason});
+    return out;
+  }
+
+  /* A damaged temporary-option draft may no longer contain its original set
+     floor. Do not infer that a reduced count earned progression, or invent it. */
+  if(allSetsAtTop && effortMet && plan && (plan.timeFloorUnknown===true || plan.priorityFloorUnknown===true)){
+    out.kind = 'hold'; out.rule = 'R4';
+    holdAndBuild(out, spec, range, referenceLoad, curTime, curDist, curReps, step);
+    if(spec.axis === 'time') out.targetTime = Math.min(range.hi, curTime === null ? range.lo : curTime);
+    if(spec.axis === 'distance') out.targetDistance = Math.min(range.hi, curDist === null ? range.lo : curDist);
+    out.reasons.push({k:'r4',tone:'warn',text:t(plan.priorityFloorUnknown ? 'intel.priorityFloorUnknown' : 'intel.timeFloorUnknown')});
+    return out;
+  }
 
   /* ---- R3: earned increase -------------------------------------------- */
   if(allSetsAtTop && effortMet){
     out.kind = 'increase';
     out.rule = 'R3';
-    advance(out, spec, range, curLoad, curTime, curDist, ex, unit, step, profile);
+    advance(out, spec, range, referenceLoad, curTime, curDist, ex, unit, step, profile);
     out.reasons.push({ k:'r3', tone:'up', text: r3Reason(spec, out, range, unit) });
     return out;
   }
@@ -227,17 +295,15 @@ function recommend(state, exId, now){
   /* ---- R2/R4: hold and chase one more unit ------------------------------ */
   out.kind = stagnant ? 'plateau' : 'hold';
   out.rule = stagnant ? 'R7' : 'R4';
-  holdAndBuild(out, spec, range, curLoad, curTime, curDist, curReps, step);
+  holdAndBuild(out, spec, range, referenceLoad, curTime, curDist, curReps, step);
   if(stagnant){
     // Time and distance are the primary training variable for these modes:
     // a plateau holds that variable rather than quietly increasing it.
     if(spec.axis === 'time') out.targetTime = curTime === null ? range.lo : curTime;
     if(spec.axis === 'distance') out.targetDistance = curDist === null ? range.lo : curDist;
-    out.reasons.push({ k:'r7', tone:'warn',
-      text: 'Three sessions with no measurable progress on this exercise. Hold, and check sleep and recovery before adding anything.' });
+    out.reasons.push({ k:'r7', tone:'warn', text:t('progress.reasonPlateau') });
   } else {
-    out.reasons.push({ k:'r4', tone:'warn',
-      text: 'The increase has not been earned yet. Hold and aim to beat your last result by one step.' });
+    out.reasons.push({ k:'r4', tone:'warn', text:t(sameContext ? 'progress.reasonHold' : 'progress.mixedSets') });
   }
   return out;
 }
@@ -254,13 +320,10 @@ function applyTarget(out, spec, range, load, assist, primary){
 function advance(out, spec, range, curLoad, curTime, curDist, ex, unit, step, profile){
   if(spec.axis === 'time'){
     const base = (curTime === null ? range.hi : curTime);
+    /* Progress the duration only; preserve any added load rather than
+       silently increasing both variables while explaining just one. */
     out.targetTime = roundSeconds(base + TIME_STEP_SEC);
-    if(spec.loadRole === 'added' && out.targetTime > 60){
-      // past a minute the useful next step is load, not another ten seconds
-      out.load = roundLoad((curLoad || 0) + step, ex, unit);
-    } else if(spec.loadRole === 'added'){
-      out.load = curLoad;
-    }
+    out.load = curLoad;
     return;
   }
   if(spec.axis === 'distance'){
@@ -271,7 +334,7 @@ function advance(out, spec, range, curLoad, curTime, curDist, ex, unit, step, pr
   }
   if(spec.axis === 'assist'){
     // LESS assistance is progress. Never below zero: that would be added weight.
-    const next = Math.max(0, (curLoad || 0) - step);
+    const next = curLoad === null ? null : Math.max(0, curLoad - step);
     out.assist = next;
     out.targetReps = range.lo;
     return;
@@ -298,41 +361,41 @@ function advance(out, spec, range, curLoad, curTime, curDist, ex, unit, step, pr
 /* One step back, always to a value that exists. */
 function reduceBy(out, spec, range, curLoad, curTime, curDist, ex, unit, ratio, step){
   if(spec.axis === 'time'){
-    const base = (curTime === null ? range.lo : curTime);
-    out.targetTime = Math.max(5, roundSeconds(base * (1 - ratio)));
+    out.targetTime = reducedMeasured(curTime, range.lo, ratio, roundSeconds);
+    out.load = curLoad;
     return;
   }
   if(spec.axis === 'distance'){
-    const base = (curDist === null ? range.lo : curDist);
-    out.targetDistance = Math.max(5, roundDistance(base * (1 - ratio)));
+    out.targetDistance = reducedMeasured(curDist, range.lo, ratio, roundDistance);
     out.load = curLoad;
     return;
   }
   if(spec.axis === 'assist'){
-    out.assist = (curLoad === null || curLoad === 0) ? step : curLoad + step;  // more help
-    out.targetReps = range.lo;
+    out.assist = curLoad === null ? null : curLoad + step;  // more help, never invent a missing amount
+    out.targetReps = reducedReps(out, range);
     return;
   }
   // load / reps axis
   if(curLoad === null || curLoad === 0){
     out.load = 0;
-    out.targetReps = range.lo;
+    out.targetReps = reducedReps(out, range);
     return;
   }
   let next = roundLoadDown(curLoad * (1 - ratio), ex, unit);
   if(next >= curLoad) next = Math.max(0, curLoad - step);     // guarantee movement
   out.load = next;
-  out.targetReps = range.lo;
+  out.targetReps = reducedReps(out, range);
 }
 
 /* Hold the variable, chase one more repetition / second / metre. */
 function holdAndBuild(out, spec, range, curLoad, curTime, curDist, curReps, step){
   if(spec.axis === 'time'){
     out.targetTime = curTime === null ? range.lo : Math.min(range.hi, roundSeconds(curTime + TIME_STEP_SEC));
+    out.load = curLoad;
     return;
   }
   if(spec.axis === 'distance'){
-    out.targetDistance = curDist === null ? range.lo : roundDistance(curDist * 1.05);
+    out.targetDistance = curDist === null ? range.lo : Math.min(range.hi, roundDistance(curDist * 1.05));
     out.load = curLoad;
     return;
   }
@@ -346,11 +409,11 @@ function holdAndBuild(out, spec, range, curLoad, curTime, curDist, curReps, step
 }
 
 function r3Reason(spec, out, range, unit){
-  if(spec.axis === 'time')        return 'Every hold reached the top of the target range. Add ' + TIME_STEP_SEC + ' seconds.';
-  if(spec.axis === 'distance')    return 'Every carry reached the top of the target range. Extend the distance slightly.';
-  if(spec.axis === 'assist')      return 'Every set reached the top of the rep range. Reduce the assistance by one increment — lifting more of your own body is the progression.';
-  if(spec.axis === 'reps')        return 'Every set reached the top of the rep range at the target effort. Add the smallest practical load and start the range again.';
-  return 'Every set reached the top of the rep range at the target effort. Smallest practical increase applied.';
+  if(spec.axis === 'time')        return t('progress.reasonTime', {n:TIME_STEP_SEC});
+  if(spec.axis === 'distance')    return t('progress.reasonDistance');
+  if(spec.axis === 'assist')      return out.assist === null ? t('progress.assistUnknown') : t('progress.reasonAssist');
+  if(spec.axis === 'reps')        return t('progress.reasonReps');
+  return t('progress.reasonLoad');
 }
 
 /* ------------------------------------------------------------------ records */
@@ -371,13 +434,16 @@ function personalBest(exId){
   const ex = EX_BY_ID[exId];
   if(!hist.length || !ex) return null;
   const profile = (typeof getState === 'function' ? getState().profile : null) || {};
-  let best = null;
+  let best = null, incompatible = false;
   hist.forEach(h => {
+    if(!historyLoadUsable(h,ex)){ incompatible=true; return; }
     const b = bestSetScore(workingSets(h.sets), ex, profile);
-    if(!b) return;
-    if(!best || b.score > best.score) best = { score: b.score, date: h.date, sets: h.sets, set: b.set, metrics: b.metrics };
+    if(!b || (exLogSpec(ex).axis === 'assist' && b.metrics.assistance === null)){ incompatible = true; return; }
+    const order = best ? compareSetMetrics(b.metrics, best.metrics, ex) : 1;
+    if(order === null) incompatible = true;
+    else if(order > 0) best = { score: b.score, date: h.date, sets: h.sets, set: b.set, metrics: b.metrics };
   });
-  return best;
+  return incompatible ? null : best;
 }
 
 if (typeof module !== 'undefined' && module.exports) {

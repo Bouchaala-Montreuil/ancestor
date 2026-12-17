@@ -114,7 +114,19 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
       }
       await page.evaluate(() => switchLang('en'));
       for(const kind of ['sleep','feel','shift','bw']){
-        await page.evaluate(kind => {go('home');openSheet(kind);},kind);
+        if(theme === 'dark' && kind === 'sleep'){
+          // Scan in the same task that opens the sheet: a 1ms reduced-motion
+          // slide can still hide it off-screen until a paint, with main inert.
+          const immediate = await page.evaluate(async () => {
+            go('home'); openSheet('sleep');
+            const d=document.querySelector('#sheetHost [role="dialog"]'), rect=d.getBoundingClientRect();
+            const result=await axe.run(document);
+            return {top:rect.top,bottom:rect.bottom,height:innerHeight,
+              violations:result.violations.map(v=>v.id)};
+          });
+          check('reduced-motion sleep dialog is visible and passes axe immediately',
+            immediate.top<immediate.height && immediate.bottom>0 && !immediate.violations.length,JSON.stringify(immediate));
+        } else await page.evaluate(kind => {go('home');openSheet(kind);},kind);
         await scan(theme + ' / ' + kind + ' dialog');
         await page.evaluate(() => closeSheet());
       }
